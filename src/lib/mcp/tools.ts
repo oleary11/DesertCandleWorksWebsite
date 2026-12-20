@@ -36,6 +36,7 @@ import { sendShippingConfirmationEmail, sendDeliveryConfirmationEmail } from "@/
 import { put } from "@vercel/blob";
 import sharp from "sharp";
 import crypto from "node:crypto";
+import { EXTRA_MCP_TOOLS, EXTRA_MCP_HANDLERS } from "./extraTools";
 
 // ---------------------------------------------------------------------------
 // Receipt upload — mirrors /api/admin/upload's image handling so receipts
@@ -1069,19 +1070,19 @@ export async function dispatchMcp(body: unknown): Promise<unknown> {
       result: {
         protocolVersion: clientVersion,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "desert-candle-works", version: "3.0.0" },
+        serverInfo: { name: "desert-candle-works", version: "3.1.0" },
       },
     };
   }
 
   if (method === "tools/list") {
-    return { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } };
+    return { jsonrpc: "2.0", id, result: { tools: [...MCP_TOOLS, ...EXTRA_MCP_TOOLS] } };
   }
 
   if (method === "tools/call") {
     const { name, arguments: args } = (params ?? {}) as { name?: string; arguments?: Args };
     if (!name) return { jsonrpc: "2.0", id, error: { code: -32602, message: "Missing tool name" } };
-    const handler = MCP_HANDLERS[name];
+    const handler = MCP_HANDLERS[name] ?? EXTRA_MCP_HANDLERS[name];
     if (!handler) return { jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${name}` } };
     try {
       const result = await handler(args ?? {});
