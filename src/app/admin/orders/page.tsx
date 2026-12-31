@@ -1,11 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Check, ChevronDown, Copy, CreditCard, FileText, Globe, Search, Store, Trash2, Truck } from "lucide-react";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { Check, ChevronDown, Copy, CreditCard, FileText, Globe, Mail, Search, Store, Trash2, Truck, Undo2 } from "lucide-react";
 import PageHeader from "../_components/PageHeader";
 import { Badge, FilterSelect, Segmented, Stat } from "../_components/ui";
 import { useModal } from "@/hooks/useModal";
 import CandleSpinner from "@/components/CandleSpinner";
+import { fulfillmentNeeded, isManualSale, isSquareSale } from "@/lib/orderFulfillment";
+import RefundDialog from "../_components/RefundDialog";
 
 type Order = {
   id: string;
@@ -55,6 +59,7 @@ type Refund = {
   reason: string;
   reasonNote?: string;
   status: string;
+  restoreInventory?: boolean;
   createdAt: string;
   processedAt?: string;
 };
@@ -99,7 +104,16 @@ function parseVariantInfo(variantId?: string): { wick: string; scent: string } |
 }
 
 export default function AdminOrdersPage() {
-  const { showAlert, showConfirm } = useModal();
+  return (
+    <Suspense fallback={null}>
+      <OrdersPage />
+    </Suspense>
+  );
+}
+
+function OrdersPage() {
+  const { showAlert, showConfirm, showPrompt, showToast } = useModal();
+  const params = useSearchParams();
   const [orders, setOrders] = useState<Order[]>([]);
   const [refunds, setRefunds] = useState<Refund[]>([]);
   const [refundMap, setRefundMap] = useState<Map<string, number>>(new Map());
@@ -107,7 +121,7 @@ export default function AdminOrdersPage() {
   const [error, setError] = useState("");
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "completed" | "pending">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "ship" | "completed" | "pending">("all");
   const [datePreset, setDatePreset] = useState<"allTime" | "today" | "week" | "month" | "lastMonth" | "ytd" | "custom">("allTime");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -117,12 +131,27 @@ export default function AdminOrdersPage() {
   const [trackingInput, setTrackingInput] = useState<{ [orderId: string]: string }>({});
   const [updatingShipping, setUpdatingShipping] = useState<string | null>(null);
   const [checkingDeliveries, setCheckingDeliveries] = useState(false);
+  const [refunding, setRefunding] = useState<Order | null>(null);
 
+  // ?view=ship opens the to-ship list; ?order=ID opens that order.
   useEffect(() => {
-    loadOrders();
-  }, []);
+    const orderId = params.get("order");
+    if (orderId) {
+      setSearchQuery(orderId);
+      setExpandedOrderId(orderId);
+      setStatusFilter("all");
+    } else if (params.get("view") === "ship") {
+      setSearchQuery("");
+      setStatusFilter("ship");
+    } else {
+      return;
+    }
+    setDatePreset("allTime");
+    setDateFrom("");
+    setDateTo("");
+  }, [params]);
 
-  async function loadOrders() {
+  const loadOrders = useCallback(async () => {
     try {
       const [ordersRes, refundsRes] = await Promise.all([
         fetch("/api/admin/debug-orders"),
@@ -153,7 +182,11 @@ export default function AdminOrdersPage() {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    void loadOrders();
+  }, [loadOrders]);
 
   function toggleOrderExpansion(orderId: string) {
     setExpandedOrderId(expandedOrderId === orderId ? null : orderId);
@@ -193,6 +226,26 @@ export default function AdminOrdersPage() {
     }
   }
 
+  async function emailInvoice(order: Order) {
+    const onFile = order.email === "manual-sale@admin.local" ? "" : order.email;
+    const to = (await showPrompt("Send it to:", "Email invoice", onFile))?.trim();
+    if (!to) return;
+    try {
+      const res = await fetch("/api/admin/orders/send-invoice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId: order.id, customEmail: to === order.email ? undefined : to }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to send invoice");
+      }
+      showToast(`Invoice sent to ${to}`);
+    } catch (err) {
+      await showAlert(err instanceof Error ? err.message : "Failed to send invoice", "Error");
+    }
+  }
+
   async function deleteOrderHandler(orderId: string, e: React.MouseEvent) {
     e.stopPropagation();
 
@@ -215,7 +268,7 @@ export default function AdminOrdersPage() {
       }
 
       // Remove order from state
-      setOrders(orders.filter((o) => o.id !== orderId));
+      setOrders((prev) => prev.filter((o) => o.id !== orderId));
 
       // Close expanded view if this order was expanded
       if (expandedOrderId === orderId) {
@@ -227,13 +280,12 @@ export default function AdminOrdersPage() {
     }
   }
 
-  async function updateShippingStatus(orderId: string, status: "shipped" | "delivered") {
-    const trackingNumber = trackingInput[orderId]?.trim();
+  // What the tracking box shows: what was typed, or else what's saved.
+  const trackingFor = (order: Order) => (trackingInput[order.id] ?? order.trackingNumber ?? "").trim();
 
-    if (!trackingNumber) {
-      await showAlert("Please enter a tracking number", "Validation Error");
-      return;
-    }
+  async function updateShippingStatus(order: Order, status: "shipped" | "delivered") {
+    const orderId = order.id;
+    const trackingNumber = order.isLocalPickup ? undefined : trackingFor(order);
 
     setUpdatingShipping(orderId);
 
@@ -256,13 +308,18 @@ export default function AdminOrdersPage() {
       const data = await res.json();
 
       // Update order in state
-      setOrders(orders.map((o) => (o.id === orderId ? data.order : o)));
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...data.order, items: o.items, isLocalPickup: o.isLocalPickup } : o)));
 
-      // Clear tracking input
-      setTrackingInput({ ...trackingInput, [orderId]: "" });
+      // Back to showing the saved number
+      setTrackingInput((prev) => {
+        const next = { ...prev };
+        delete next[orderId];
+        return next;
+      });
 
-      // Show success message
-      await showAlert(data.message + (data.warning ? `\n\nWarning: ${data.warning}` : ""), "Success");
+      if (data.warning) await showAlert(`${data.warning}.`, "Email not sent");
+      else if (order.isLocalPickup) showToast("Marked as picked up");
+      else showToast(`Marked ${status}. ${order.email} was emailed.`);
     } catch (err) {
       await showAlert(err instanceof Error ? err.message : "Failed to update shipping", "Error");
       console.error(err);
@@ -325,16 +382,6 @@ export default function AdminOrdersPage() {
     return Math.round(amountCents * 0.026) + 10; // 2.6% + 10 cents
   }
 
-  // Helper function to check if an order is a manual sale
-  function isManualSale(orderId: string): boolean {
-    return orderId.startsWith("MS") || orderId.toLowerCase().startsWith("manual");
-  }
-
-  // Helper function to check if an order is from Square POS
-  function isSquareSale(orderId: string): boolean {
-    return orderId.startsWith("SQ");
-  }
-
   // Calculate shipping cost for old orders that don't have it stored
   function getShippingCost(order: Order): number {
     // If shipping is already stored, use it
@@ -379,7 +426,9 @@ export default function AdminOrdersPage() {
 
   // Filter and search orders
   const filteredOrders = orders.filter((order) => {
-    if (statusFilter !== "all" && order.status !== statusFilter) return false;
+    if (statusFilter === "ship") {
+      if (!fulfillmentNeeded(order, refundMap.get(order.id))) return false;
+    } else if (statusFilter !== "all" && order.status !== statusFilter) return false;
 
     if (dateFrom) {
       const orderDate = new Date(order.createdAt);
@@ -397,6 +446,8 @@ export default function AdminOrdersPage() {
       return (
         order.id.toLowerCase().includes(query) ||
         order.email.toLowerCase().includes(query) ||
+        !!order.shippingAddress?.name?.toLowerCase().includes(query) ||
+        !!order.trackingNumber?.toLowerCase().includes(query) ||
         order.items.some((item) => item.productName.toLowerCase().includes(query))
       );
     }
@@ -436,6 +487,7 @@ export default function AdminOrdersPage() {
     );
   }
 
+  const toShipCount = orders.filter((o) => fulfillmentNeeded(o, refundMap.get(o.id))).length;
   const completedOrders = filteredOrders.filter((o) => o.status === "completed");
 
   // Calculate total revenue excluding refunded amounts
@@ -445,6 +497,71 @@ export default function AdminOrdersPage() {
   }, 0);
 
   const filtersActive = searchQuery.trim() !== "" || statusFilter !== "all" || datePreset !== "allTime";
+
+  const nothingToShip = statusFilter === "ship" && toShipCount === 0;
+
+  /** Tracking box and status buttons. Used in the order details and right in the "To ship" list. */
+  function renderShippingForm(order: Order) {
+    const busy = updatingShipping === order.id;
+
+    if (order.isLocalPickup) {
+      if (order.shippingStatus === "delivered") return null;
+      return (
+        <div className="flex flex-wrap items-center gap-3">
+          <button onClick={() => updateShippingStatus(order, "delivered")} disabled={busy} className="a-btn a-btn-primary a-btn-sm">
+            <Check className="h-3.5 w-3.5" aria-hidden />
+            {busy ? "Updating…" : "Mark picked up"}
+          </button>
+          <span className="text-xs text-[var(--a-muted)]">No email is sent.</span>
+        </div>
+      );
+    }
+
+    const tracking = trackingFor(order);
+    const unchanged = tracking === (order.trackingNumber ?? "");
+    const shippedAlready = order.shippingStatus === "shipped" || order.shippingStatus === "delivered";
+    return (
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (tracking && !(shippedAlready && unchanged)) void updateShippingStatus(order, "shipped");
+        }}
+      >
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="block min-w-56 flex-1">
+            <span className="a-label">USPS tracking number</span>
+            <input
+              type="text"
+              autoComplete="off"
+              placeholder="e.g. 9400100000000000000000"
+              className="a-input font-mono"
+              value={trackingInput[order.id] ?? order.trackingNumber ?? ""}
+              onChange={(e) => setTrackingInput((prev) => ({ ...prev, [order.id]: e.target.value }))}
+              disabled={busy}
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={busy || !tracking || (shippedAlready && unchanged)}
+            className={`a-btn h-10 ${shippedAlready ? "" : "a-btn-primary"}`}
+          >
+            <Truck className="h-3.5 w-3.5" aria-hidden />
+            {busy ? "Updating…" : "Mark shipped"}
+          </button>
+          <button
+            type="button"
+            onClick={() => updateShippingStatus(order, "delivered")}
+            disabled={busy || !tracking || (order.shippingStatus === "delivered" && unchanged)}
+            className={`a-btn h-10 ${order.shippingStatus === "shipped" ? "a-btn-primary" : ""}`}
+          >
+            <Check className="h-3.5 w-3.5" aria-hidden />
+            Mark delivered
+          </button>
+        </div>
+        <p className="a-help">Both buttons email the customer.</p>
+      </form>
+    );
+  }
 
   return (
     <div className="a-ui mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
@@ -473,7 +590,7 @@ export default function AdminOrdersPage() {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--a-faint)]" aria-hidden />
           <input
             type="text"
-            placeholder="Search order ID, email or product…"
+            placeholder="Search name, email, order ID or product…"
             className="a-input pl-9"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -486,6 +603,7 @@ export default function AdminOrdersPage() {
             onChange={setStatusFilter}
             options={[
               { value: "all", label: <>All <span className="text-[var(--a-faint)]">{orders.length}</span></> },
+              { value: "ship", label: <>To ship <span className="text-[var(--a-faint)]">{toShipCount}</span></> },
               { value: "completed", label: <>Completed <span className="text-[var(--a-faint)]">{orders.filter((o) => o.status === "completed").length}</span></> },
               { value: "pending", label: <>Pending <span className="text-[var(--a-faint)]">{orders.filter((o) => o.status === "pending").length}</span></> },
             ]}
@@ -536,8 +654,8 @@ export default function AdminOrdersPage() {
       {/* Orders list */}
       {filteredOrders.length === 0 ? (
         <div className="a-card px-6 py-16 text-center">
-          <p className="font-medium text-[var(--a-ink)]">{filtersActive ? "No orders match" : "No orders yet"}</p>
-          {filtersActive && <p className="mt-1 text-sm text-[var(--a-muted)]">Try a different search, status or date range.</p>}
+          <p className="font-medium text-[var(--a-ink)]">{nothingToShip ? "Nothing to ship" : filtersActive ? "No orders match" : "No orders yet"}</p>
+          {filtersActive && !nothingToShip && <p className="mt-1 text-sm text-[var(--a-muted)]">Try a different search, status or date range.</p>}
         </div>
       ) : (
         <ul className="a-card divide-y divide-[var(--a-line)] overflow-hidden">
@@ -568,7 +686,7 @@ export default function AdminOrdersPage() {
                       </span>
                       {order.status === "pending" && <Badge tone="amber">Pending</Badge>}
                       {refunded > 0 && <Badge tone="red">{refunded >= order.totalCents ? "Refunded" : "Part refunded"}</Badge>}
-                      {order.shippingStatus === "delivered" && <Badge tone="green">Delivered</Badge>}
+                      {order.shippingStatus === "delivered" && <Badge tone="green">{order.isLocalPickup ? "Picked up" : "Delivered"}</Badge>}
                       {order.shippingStatus === "shipped" && <Badge tone="blue">Shipped</Badge>}
                       {order.isLocalPickup && <Badge tone="amber">Local pickup</Badge>}
                     </span>
@@ -586,6 +704,30 @@ export default function AdminOrdersPage() {
                   />
                 </button>
 
+                {/* To ship: address and tracking without opening the order */}
+                {!expanded && statusFilter === "ship" && (
+                  <div className="space-y-3 px-4 pb-4 sm:px-5 sm:pl-[4.75rem]">
+                    <p className="text-sm text-[var(--a-muted)]">
+                      {order.items.map((item) => {
+                        const v = parseVariantInfo(item.variantId);
+                        return `${item.quantity} × ${item.productName}${v ? ` (${v.scent}, ${v.wick})` : ""}`;
+                      }).join(", ")}
+                    </p>
+                    {!order.isLocalPickup && (
+                      <p className="text-sm text-[var(--a-ink)]">
+                        {order.shippingAddress?.line1
+                          ? [
+                              order.shippingAddress.line1,
+                              order.shippingAddress.line2,
+                              `${order.shippingAddress.city ?? ""}, ${order.shippingAddress.state ?? ""} ${order.shippingAddress.postalCode ?? ""}`,
+                            ].filter(Boolean).join(", ")
+                          : "No shipping address on file"}
+                      </p>
+                    )}
+                    {renderShippingForm(order)}
+                  </div>
+                )}
+
                 {/* Details */}
                 {expanded && (
                   <div className="border-t border-[var(--a-line)] px-4 pb-5 pt-4 sm:px-5">
@@ -600,6 +742,16 @@ export default function AdminOrdersPage() {
                         <FileText className="h-3.5 w-3.5" aria-hidden />
                         Invoice
                       </button>
+                      <button onClick={() => emailInvoice(order)} className="a-btn a-btn-sm">
+                        <Mail className="h-3.5 w-3.5" aria-hidden />
+                        Email invoice
+                      </button>
+                      {order.status === "completed" && !isManualSale(order.id) && refunded < order.totalCents && (
+                        <button onClick={() => setRefunding(order)} className="a-btn a-btn-sm">
+                          <Undo2 className="h-3.5 w-3.5" aria-hidden />
+                          Refund
+                        </button>
+                      )}
                       <button
                         onClick={(e) => deleteOrderHandler(order.id, e)}
                         className="a-icon-btn a-icon-btn-danger h-8 w-8"
@@ -747,55 +899,17 @@ export default function AdminOrdersPage() {
                             </div>
                           )}
 
-                          {!isManualSale(order.id) && order.status === "completed" && (
-                            <div>
-                              <label className="block">
-                                <span className="a-label">USPS tracking number</span>
-                                <input
-                                  type="text"
-                                  placeholder="e.g. 9400100000000000000000"
-                                  className="a-input font-mono"
-                                  value={trackingInput[order.id] || order.trackingNumber || ""}
-                                  onChange={(e) =>
-                                    setTrackingInput({
-                                      ...trackingInput,
-                                      [order.id]: e.target.value,
-                                    })
-                                  }
-                                  disabled={updatingShipping === order.id}
-                                />
-                              </label>
-                              <div className="mt-2 flex flex-wrap gap-2">
-                                <button
-                                  onClick={() => updateShippingStatus(order.id, "shipped")}
-                                  disabled={updatingShipping === order.id || !trackingInput[order.id]?.trim()}
-                                  className="a-btn a-btn-primary a-btn-sm"
-                                >
-                                  <Truck className="h-3.5 w-3.5" aria-hidden />
-                                  {updatingShipping === order.id ? "Updating…" : "Mark shipped"}
-                                </button>
-                                <button
-                                  onClick={() => updateShippingStatus(order.id, "delivered")}
-                                  disabled={updatingShipping === order.id || !trackingInput[order.id]?.trim()}
-                                  className="a-btn a-btn-sm"
-                                >
-                                  <Check className="h-3.5 w-3.5" aria-hidden />
-                                  Mark delivered
-                                </button>
-                              </div>
-                              <p className="a-help">Both buttons email the customer.</p>
-                            </div>
-                          )}
+                          {!isManualSale(order.id) && order.status === "completed" && renderShippingForm(order)}
 
-                          <a
+                          <Link
                             href={`/admin/emails?view=sent&q=${encodeURIComponent(order.id)}`}
                             className="mt-3 inline-block text-sm text-[var(--a-accent-ink)] hover:underline"
                           >
                             Emails sent for this order →
-                          </a>
+                          </Link>
 
                           {isManualSale(order.id) && (
-                            <p className="text-sm text-[var(--a-muted)]">No shipping tracking for manual sales.</p>
+                            <p className="text-sm text-[var(--a-muted)]">Sold in person, nothing to ship.</p>
                           )}
                         </section>
 
@@ -819,6 +933,10 @@ export default function AdminOrdersPage() {
             );
           })}
         </ul>
+      )}
+
+      {refunding && (
+        <RefundDialog order={refunding} refunds={refunds} onClose={() => setRefunding(null)} onSettled={loadOrders} />
       )}
     </div>
   );

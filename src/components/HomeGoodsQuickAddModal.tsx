@@ -1,14 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
-import { Check, ShoppingBag } from "lucide-react";
+import { ShoppingBag } from "lucide-react";
 import { useCartStore } from "@/lib/cartStore";
+import { useModal } from "@/hooks/useModal";
 import { trackEvent } from "@/components/AnalyticsTracker";
 import type { BottlePickerOption } from "@/app/shop/[slug]/HomeGoodsBottlePicker";
 import ShopDialog from "@/components/shop/ShopDialog";
 import BottleGrid, { bottleCartItem } from "@/components/shop/BottleGrid";
-import { btnPrimary, btnQuiet, money } from "@/components/shop/styles";
+import { btnPrimary, money } from "@/components/shop/styles";
 
 type Props = {
   productSlug: string;
@@ -22,7 +22,7 @@ export default function HomeGoodsQuickAddModal({ productSlug, productName, bottl
   // Sold-out bottles aren't a choice at all.
   const available = useMemo(() => bottles.filter((b) => b.stock > 0), [bottles]);
   const [selectedId, setSelectedId] = useState<string | undefined>(available[0]?.bottleId);
-  const [added, setAdded] = useState<string | null>(null);
+  const { showToast } = useModal();
   const [error, setError] = useState("");
 
   const selected = available.find((b) => b.bottleId === selectedId);
@@ -38,34 +38,11 @@ export default function HomeGoodsQuickAddModal({ productSlug, productName, bottl
         productName: `${productName} — ${selected.name}`,
         priceCents: selected.priceCents,
       });
-      setAdded(selected.name);
+      showToast(`Added ${productName} (${selected.name})`, { label: "View cart", href: "/cart" });
+      onClose();
     } else {
       setError("You already have all we have of this bottle in your cart.");
     }
-  }
-
-  if (added) {
-    return (
-      <ShopDialog
-        title="Added to your cart"
-        onClose={onClose}
-        footer={
-          <div className="flex gap-2">
-            <button type="button" className={`${btnQuiet} flex-1`} onClick={onClose}>
-              Keep shopping
-            </button>
-            <Link href="/cart" className={`${btnPrimary} flex-1`}>
-              View cart
-            </Link>
-          </div>
-        }
-      >
-        <p role="status" className="flex items-center gap-2 rounded-2xl bg-white p-4 text-[15px] text-[var(--home-ink)]">
-          <Check className="h-5 w-5 shrink-0 text-[#4d6a3a]" aria-hidden />
-          {productName} in a {added} bottle
-        </p>
-      </ShopDialog>
-    );
   }
 
   return (

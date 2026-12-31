@@ -70,7 +70,9 @@ function formatDate(dateString: string): string {
 }
 
 export default function AdminPurchasesPage() {
-  const { showAlert, showConfirm } = useModal();
+  const { showAlert, showConfirm, showToast } = useModal();
+  // After a failed save, problems show next to their fields
+  const [checked, setChecked] = useState(false);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
@@ -352,37 +354,13 @@ export default function AdminPurchasesPage() {
   }
 
   async function savePurchase() {
-    // Validation
-    if (!vendorName.trim()) {
-      await showAlert("Please enter a vendor name", "Validation Error");
-      return;
-    }
-
-    if (!purchaseDate) {
-      await showAlert("Please select a purchase date", "Validation Error");
-      return;
-    }
-
-    if (items.length === 0) {
-      await showAlert("Please add at least one item", "Validation Error");
-      return;
-    }
-
-    // Validate all items
-    for (const item of items) {
-      if (!item.name.trim()) {
-        await showAlert("All items must have a name", "Validation Error");
-        return;
-      }
-      if (item.quantity <= 0) {
-        await showAlert("All items must have a positive quantity", "Validation Error");
-        return;
-      }
-      if (item.unitCostCents < 0) {
-        await showAlert("All items must have a non-negative cost", "Validation Error");
-        return;
-      }
-    }
+    setChecked(true);
+    const valid =
+      vendorName.trim() &&
+      purchaseDate &&
+      items.length > 0 &&
+      items.every((item) => item.name.trim() && item.quantity > 0 && item.unitCostCents >= 0);
+    if (!valid) return;
 
     try {
       const payload = {
@@ -405,10 +383,7 @@ export default function AdminPurchasesPage() {
       });
 
       if (res.ok) {
-        await showAlert(
-          editingId ? "Purchase updated successfully" : "Purchase added successfully",
-          "Success"
-        );
+        showToast(editingId ? "Purchase saved" : "Purchase added");
         resetForm();
         setShowModal(false);
         setEditingId(null);
@@ -424,6 +399,7 @@ export default function AdminPurchasesPage() {
   }
 
   function resetForm() {
+    setChecked(false);
     setVendorName("");
     setPurchaseDate(new Date().toISOString().split("T")[0]);
     setItems([]);
@@ -465,7 +441,7 @@ export default function AdminPurchasesPage() {
       });
 
       if (res.ok) {
-        await showAlert("Purchase deleted successfully", "Success");
+        showToast("Purchase deleted");
         await loadPurchases();
       } else {
         await showAlert("Failed to delete purchase", "Error");
@@ -737,6 +713,11 @@ export default function AdminPurchasesPage() {
           onClose={closeModal}
           footer={
             <>
+              {checked && (!vendorName.trim() || !purchaseDate || items.length === 0 || items.some((i) => !i.name.trim() || i.quantity <= 0)) && (
+                <p role="alert" className="w-full text-sm text-[#b42318]">
+                  Fill in the fields marked in red.
+                </p>
+              )}
               <p className="mr-auto text-sm">
                 Total <span className="font-semibold tabular-nums">{money(total)}</span>
               </p>
@@ -761,10 +742,12 @@ export default function AdminPurchasesPage() {
                   onChange={(e) => setVendorName(e.target.value)}
                   placeholder="e.g. CandleScience, Amazon"
                 />
+                {checked && !vendorName.trim() && <p className="a-error">Add a vendor.</p>}
               </label>
               <label className="block">
                 <span className="a-label">Purchase date</span>
                 <input type="date" className="a-input" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} />
+                {checked && !purchaseDate && <p className="a-error">Pick a date.</p>}
               </label>
             </div>
           </FormSection>
@@ -772,7 +755,7 @@ export default function AdminPurchasesPage() {
           <FormSection title="Items">
             {items.length === 0 && (
               <div className="rounded-lg border border-dashed border-[var(--a-line-strong)] px-4 py-8 text-center text-sm text-[var(--a-muted)]">
-                No items yet.
+                {checked ? <span className="text-[#b42318]">Add at least one item.</span> : "No items yet."}
               </div>
             )}
 
@@ -789,6 +772,7 @@ export default function AdminPurchasesPage() {
                         onChange={(e) => updateItem(index, "name", e.target.value)}
                         placeholder="e.g. Soy wax 464"
                       />
+                      {checked && !item.name.trim() && <p className="a-error">Name this item.</p>}
                     </label>
                     <label className="block">
                       <span className="a-label">Qty</span>
@@ -800,6 +784,7 @@ export default function AdminPurchasesPage() {
                         min="0"
                         step="1"
                       />
+                      {checked && item.quantity <= 0 && <p className="a-error">At least 1.</p>}
                     </label>
                     <label className="block">
                       <span className="a-label">Unit cost</span>

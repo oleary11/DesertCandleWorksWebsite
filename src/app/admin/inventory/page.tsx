@@ -244,6 +244,14 @@ export default function BottleInventoryAdminPage() {
   const [dirtyIds, setDirtyIds] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
 
+  // Unsaved counts live only on this page, so warn before the tab closes.
+  useEffect(() => {
+    if (dirtyIds.size === 0) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirtyIds]);
+
   // add-new form
   const [showAddForm, setShowAddForm] = useState(false);
 

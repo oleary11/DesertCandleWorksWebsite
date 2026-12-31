@@ -708,7 +708,8 @@ export async function deleteOrder(orderId: string): Promise<void> {
 
 export async function updateOrderShipping(
   orderId: string,
-  trackingNumber: string,
+  /** Left out for local pickup, where there is no shipment. */
+  trackingNumber: string | undefined,
   shippingStatus: "shipped" | "delivered",
   shippingDetails?: {
     carrierCode?: string;

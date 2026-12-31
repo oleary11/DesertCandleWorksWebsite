@@ -1,5 +1,6 @@
 "use client";
 
+import { useModal } from "@/hooks/useModal";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ImagePlus, Plus, Trash2 } from "lucide-react";
@@ -245,6 +246,7 @@ const COLOR_FIELDS: { key: Exclude<keyof typeof NEW_FRAME, "name" | "artImageUrl
 ];
 
 function ManageFrames({ frames, onClose, onChanged }: { frames: EmailFrame[]; onClose: () => void; onChanged: () => void }) {
+  const { showConfirm } = useModal();
   const [draft, setDraft] = useState<typeof NEW_FRAME | null>(null);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -289,7 +291,7 @@ function ManageFrames({ frames, onClose, onChanged }: { frames: EmailFrame[]; on
   };
 
   const remove = async (frame: EmailFrame) => {
-    if (!confirm(`Delete the "${frame.name}" frame? Templates using it will fall back to the standard letter.`)) return;
+    if (!(await showConfirm(`Delete the "${frame.name}" frame? Templates using it will fall back to the standard letter.`, "Delete frame"))) return;
     await fetch(`/api/admin/email-frames?id=${encodeURIComponent(frame.id)}`, { method: "DELETE" });
     onChanged();
   };

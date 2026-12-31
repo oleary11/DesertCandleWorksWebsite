@@ -1,18 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import Image from "next/image";
-import Link from "next/link";
-import { Check, ShoppingBag } from "lucide-react";
+import { ShoppingBag } from "lucide-react";
 import type { Product, ProductVariant } from "@/lib/productsStore";
-import { getPrimaryImage } from "@/lib/products";
 import type { GlobalScent } from "@/lib/scents";
 import { useCartStore } from "@/lib/cartStore";
+import { useModal } from "@/hooks/useModal";
 import { trackEvent } from "@/components/AnalyticsTracker";
 import ShopDialog from "@/components/shop/ShopDialog";
 import VariantOptions, { StockLine } from "@/components/shop/VariantOptions";
 import { useVariantSelection } from "@/components/shop/useVariantSelection";
-import { btnPrimary, btnQuiet, money } from "@/components/shop/styles";
+import { btnPrimary, money } from "@/components/shop/styles";
 
 type QuickAddModalProps = {
   product: Product & { _computedStock?: number };
@@ -26,9 +24,8 @@ type QuickAddModalProps = {
 export default function QuickAddModal({ product, variants, globalScents, onClose }: QuickAddModalProps) {
   const addItem = useCartStore((state) => state.addItem);
   const v = useVariantSelection(product, variants, globalScents);
-  const [added, setAdded] = useState<string | null>(null);
+  const { showToast } = useModal();
   const [error, setError] = useState("");
-  const image = getPrimaryImage(product);
 
   function add() {
     const item = v.cartItem();
@@ -41,49 +38,12 @@ export default function QuickAddModal({ product, variants, globalScents, onClose
         variantId: item.variantId,
         priceCents: Math.round(item.price * 100),
       });
-      setAdded([item.sizeName, item.wickTypeName, item.scentName].filter(Boolean).join(" · "));
+      const choice = [item.sizeName, item.scentName].filter(Boolean).join(", ");
+      showToast(`Added ${product.name}${choice ? ` (${choice})` : ""}`, { label: "View cart", href: "/cart" });
+      onClose();
     } else {
       setError("You already have all we have of this one in your cart.");
     }
-  }
-
-  const summary = (
-    <div className="flex items-center gap-3">
-      <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-white">
-        {image && <Image src={image} alt="" fill sizes="56px" className="object-cover" />}
-      </div>
-      <div className="min-w-0">
-        <p className="truncate font-medium text-[var(--home-ink)]">{product.name}</p>
-        <p className="text-sm tabular-nums text-[var(--home-muted)]">{money(v.price)}</p>
-      </div>
-    </div>
-  );
-
-  if (added) {
-    return (
-      <ShopDialog
-        title="Added to your cart"
-        onClose={onClose}
-        footer={
-          <div className="flex gap-2">
-            <button type="button" className={`${btnQuiet} flex-1`} onClick={onClose}>
-              Keep shopping
-            </button>
-            <Link href="/cart" className={`${btnPrimary} flex-1`}>
-              View cart
-            </Link>
-          </div>
-        }
-      >
-        <div role="status" className="rounded-2xl bg-white p-4">
-          {summary}
-          <p className="mt-3 flex items-center gap-2 text-sm text-[var(--home-ink)]">
-            <Check className="h-4 w-4 text-[#4d6a3a]" aria-hidden />
-            {added}
-          </p>
-        </div>
-      </ShopDialog>
-    );
   }
 
   return (

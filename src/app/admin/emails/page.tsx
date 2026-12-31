@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { Suspense, useState, useEffect, useMemo, useCallback } from "react";
+import { useSearchParams } from "next/navigation";
 import { Clock, Mail, Package, Pencil, Save, Search, Trash2, Users, X } from "lucide-react";
 import PageHeader from "../_components/PageHeader";
 import { Badge, Modal, Segmented, Switch, Tabs } from "../_components/ui";
@@ -60,9 +61,20 @@ type EmailTemplate = "shipping" | "delivery" | "custom" | string;
 
 type PromoInfo = { code: string; active: boolean; startsAt?: string; expiresAt?: string };
 
+type EmailView = "compose" | "contacts" | "conversations" | "sent";
+
 export default function AdminEmailsPage() {
+  return (
+    <Suspense fallback={null}>
+      <EmailsPage />
+    </Suspense>
+  );
+}
+
+function EmailsPage() {
+  const params = useSearchParams();
   const { showAlert, showConfirm } = useModal();
-  const [view, setView] = useState<"compose" | "contacts" | "conversations" | "sent">("compose");
+  const [view, setView] = useState<EmailView>("compose");
   const [sentQuery, setSentQuery] = useState("");
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [unread, setUnread] = useState(0);
@@ -127,16 +139,30 @@ export default function AdminEmailsPage() {
 
   // /admin/emails?thread=… (link in the "new reply" notification) opens that conversation
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
     const thread = params.get("thread");
+    const wanted = params.get("view");
     if (thread) {
       setView("conversations");
       setOpenThreadId(thread);
-    } else if (params.get("view") === "sent") {
+      return;
+    }
+    setOpenThreadId(null);
+    if (wanted === "sent") {
       // /admin/emails?view=sent&q=ORDER-ID lists every email for that order
       setSentQuery(params.get("q") ?? "");
       setView("sent");
+    } else {
+      setView(wanted === "conversations" || wanted === "contacts" ? wanted : "compose");
     }
+  }, [params]);
+
+  // Switching tabs updates the address, so each tab can be linked, bookmarked and reloaded.
+  const changeView = useCallback((next: EmailView) => {
+    setView(next);
+    window.history.replaceState(null, "", next === "compose" ? "/admin/emails" : `/admin/emails?view=${next}`);
+  }, []);
+
+  useEffect(() => {
     fetch("/api/admin/email-threads")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => data && setUnread(data.unread))
@@ -146,6 +172,7 @@ export default function AdminEmailsPage() {
   const openThread = useCallback((id: string | null) => {
     setOpenThreadId(id);
     const url = new URL(window.location.href);
+    url.searchParams.set("view", "conversations");
     if (id) url.searchParams.set("thread", id);
     else url.searchParams.delete("thread");
     window.history.replaceState(null, "", url);
@@ -221,10 +248,7 @@ export default function AdminEmailsPage() {
   };
 
   const saveTemplate = async () => {
-    if (!templateName.trim() || !subject.trim() || !message.trim()) {
-      await showAlert("Please provide a template name, subject, and message", "Validation Error");
-      return;
-    }
+    if (!templateName.trim() || !subject.trim() || !message.trim()) return;
 
     try {
       const res = await fetch("/api/admin/email-templates", {
@@ -252,10 +276,7 @@ export default function AdminEmailsPage() {
   };
 
   const updateTemplate = async (templateId: string) => {
-    if (!subject.trim() || !message.trim()) {
-      await showAlert("Please provide subject and message", "Validation Error");
-      return;
-    }
+    if (!subject.trim() || !message.trim()) return;
 
     try {
       const res = await fetch("/api/admin/email-templates", {
@@ -502,7 +523,7 @@ export default function AdminEmailsPage() {
       <Tabs
         label="Email views"
         value={view}
-        onChange={setView}
+        onChange={changeView}
         tabs={[
           { value: "compose", label: "Compose" },
           { value: "contacts", label: "Contacts" },
@@ -529,7 +550,7 @@ export default function AdminEmailsPage() {
         <ContactsPanel
           onEmail={(people) => {
             addRecipients(people.map(toRecipient));
-            setView("compose");
+            changeView("compose");
           }}
         />
       ) : view === "sent" ? (
@@ -1016,7 +1037,14 @@ export default function AdminEmailsPage() {
               <button onClick={() => setShowTemplateModal(false)} className="a-btn">
                 Cancel
               </button>
-              <button onClick={saveTemplate} className="a-btn a-btn-primary">
+              {(!subject.trim() || !message.trim()) && (
+                <p className="mr-auto text-sm text-[#b42318]">Write a subject and message first.</p>
+              )}
+              <button
+                onClick={saveTemplate}
+                disabled={!templateName.trim() || !subject.trim() || !message.trim()}
+                className="a-btn a-btn-primary"
+              >
                 Save template
               </button>
             </>
@@ -1057,7 +1085,14 @@ export default function AdminEmailsPage() {
               <button onClick={() => setEditingTemplate(null)} className="a-btn">
                 Cancel
               </button>
-              <button onClick={() => updateTemplate(editingTemplate.id)} className="a-btn a-btn-primary">
+              {(!subject.trim() || !message.trim()) && (
+                <p className="mr-auto text-sm text-[#b42318]">Write a subject and message first.</p>
+              )}
+              <button
+                onClick={() => updateTemplate(editingTemplate.id)}
+                disabled={!subject.trim() || !message.trim()}
+                className="a-btn a-btn-primary"
+              >
                 Save template
               </button>
             </>

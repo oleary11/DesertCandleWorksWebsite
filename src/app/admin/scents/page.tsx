@@ -438,11 +438,9 @@ export default function AdminScentsPage() {
               </label>
               <button
                 className="a-btn a-btn-primary w-full"
-                onClick={async () => {
-                  if (!newOil.name || !newOil.costPerOz) {
-                    await showAlert("Please fill in name and cost", "Validation Error");
-                    return;
-                  }
+                disabled={!newOil.name || !newOil.costPerOz}
+                onClick={() => {
+                  if (!newOil.name || !newOil.costPerOz) return;
                   saveOil({
                     id: slugify(newOil.name),
                     name: newOil.name,

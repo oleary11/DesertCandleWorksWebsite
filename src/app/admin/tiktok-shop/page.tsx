@@ -1,5 +1,6 @@
 "use client";
 
+import { useModal } from "@/hooks/useModal";
 import { useEffect, useState } from "react";
 import { RefreshCw, Link2, Unlink, CheckCircle, XCircle, AlertCircle } from "lucide-react";
 import CandleSpinner from "@/components/CandleSpinner";
@@ -12,6 +13,7 @@ interface SyncResult {
 }
 
 export default function TikTokShopPage() {
+  const { showConfirm } = useModal();
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -69,7 +71,7 @@ export default function TikTokShopPage() {
   }
 
   async function handleDisconnect() {
-    if (!confirm("Are you sure you want to disconnect TikTok Shop?")) {
+    if (!(await showConfirm("Are you sure you want to disconnect TikTok Shop?", "Disconnect"))) {
       return;
     }
 

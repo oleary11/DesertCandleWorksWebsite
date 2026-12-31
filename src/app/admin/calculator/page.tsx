@@ -434,7 +434,7 @@ function ComboBox<TValue extends string>(props: {
 
 /* ---------- Component ---------- */
 export default function CalculatorPage() {
-  const { showAlert, showConfirm } = useModal();
+  const { showAlert, showConfirm, showToast } = useModal();
 
   const [containers, setContainers] = useState<Container[]>([]);
   const [baseOils, setBaseOils] = useState<BaseOil[]>([]);
@@ -689,7 +689,7 @@ export default function CalculatorPage() {
     });
 
     if (res.ok) {
-      await showAlert("Settings saved successfully!", "Success");
+      showToast("Settings saved");
     } else {
       await showAlert("Failed to save settings", "Error");
     }
@@ -843,7 +843,7 @@ export default function CalculatorPage() {
     });
 
     if (res.ok) {
-      await showAlert("Product created successfully!", "Success");
+      showToast(`Created ${newProduct.name}`);
 
       // Add to batch if checkbox is checked
       if (addToBatchAfterCreate && results && selectedScent) {
@@ -1405,11 +1405,9 @@ export default function CalculatorPage() {
             </div>
             <button
               className="a-btn a-btn-primary"
-              onClick={async () => {
-                if (!newContainer.name || !newContainer.capacityWaterOz) {
-                  await showAlert("Please fill in name and capacity", "Validation Error");
-                  return;
-                }
+              disabled={!newContainer.name || !newContainer.capacityWaterOz}
+              onClick={() => {
+                if (!newContainer.name || !newContainer.capacityWaterOz) return;
                 void saveContainer({
                   id: slugify(newContainer.name),
                   name: newContainer.name,
@@ -1637,11 +1635,9 @@ export default function CalculatorPage() {
             </div>
             <button
               className="a-btn a-btn-primary"
-              onClick={async () => {
-                if (!newWick.name || newWick.costPerWick === undefined) {
-                  await showAlert("Please fill in name and cost", "Validation Error");
-                  return;
-                }
+              disabled={!newWick.name || newWick.costPerWick === undefined}
+              onClick={() => {
+                if (!newWick.name || newWick.costPerWick === undefined) return;
                 void saveWick({
                   id: slugify(newWick.name),
                   name: newWick.name,
@@ -2009,16 +2005,10 @@ export default function CalculatorPage() {
                   {!newProduct.stripePriceId && (
                     <button
                       type="button"
-                      className="a-link"
+                      className="a-link disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={!newProduct.name?.trim() || !newProduct.price || newProduct.price <= 0}
+                      title={!newProduct.name?.trim() || !newProduct.price ? "Add a name and price first" : undefined}
                       onClick={async () => {
-                        if (!newProduct.name || !newProduct.name.trim()) {
-                          await showAlert("Please enter a product name first", "Validation Error");
-                          return;
-                        }
-                        if (!newProduct.price || newProduct.price <= 0) {
-                          await showAlert("Please enter a valid price first", "Validation Error");
-                          return;
-                        }
 
                         try {
                           setSavingProduct(true);
@@ -2077,16 +2067,10 @@ export default function CalculatorPage() {
                   {!newProduct.squareCatalogId && (
                     <button
                       type="button"
-                      className="a-link"
+                      className="a-link disabled:cursor-not-allowed disabled:opacity-50"
+                      disabled={!newProduct.name?.trim() || !newProduct.price || newProduct.price <= 0}
+                      title={!newProduct.name?.trim() || !newProduct.price ? "Add a name and price first" : undefined}
                       onClick={async () => {
-                        if (!newProduct.name || !newProduct.name.trim()) {
-                          await showAlert("Please enter a product name first", "Validation Error");
-                          return;
-                        }
-                        if (!newProduct.price || newProduct.price <= 0) {
-                          await showAlert("Please enter a valid price first", "Validation Error");
-                          return;
-                        }
 
                         try {
                           setSavingProduct(true);

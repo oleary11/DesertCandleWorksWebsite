@@ -1,20 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { BarChart2, DollarSign, Package, Search, Undo2 } from "lucide-react";
+import { BarChart2, Package, Undo2 } from "lucide-react";
 import PageHeader from "../_components/PageHeader";
-import { Badge, Modal, Stat } from "../_components/ui";
+import RefundDialog, { REASON_LABELS, type RefundReason } from "../_components/RefundDialog";
+import { Badge, Stat } from "../_components/ui";
 import Link from "next/link";
 import CandleSpinner from "@/components/CandleSpinner";
-
-type RefundReason =
-  | "customer_request"
-  | "damaged_product"
-  | "wrong_item_sent"
-  | "quality_issue"
-  | "shipping_delay"
-  | "duplicate_order"
-  | "other";
 
 type RefundStatus = "pending" | "processing" | "completed" | "failed";
 
@@ -42,44 +34,10 @@ type Refund = {
   }>;
 };
 
-type Order = {
-  id: string;
-  email: string;
-  totalCents: number;
-  status: string;
-  items: Array<{
-    productSlug: string;
-    productName: string;
-    quantity: number;
-    priceCents: number;
-  }>;
-  createdAt: string;
-};
-
-const REASON_LABELS: Record<RefundReason, string> = {
-  customer_request: "Customer Request",
-  damaged_product: "Damaged Product",
-  wrong_item_sent: "Wrong Item Sent",
-  quality_issue: "Quality Issue",
-  shipping_delay: "Shipping Delay",
-  duplicate_order: "Duplicate Order",
-  other: "Other",
-};
-
 export default function RefundsPage() {
   const [refunds, setRefunds] = useState<Refund[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [processingRefund, setProcessingRefund] = useState(false);
-
-  // Create refund form state
-  const [orderId, setOrderId] = useState("");
-  const [order, setOrder] = useState<Order | null>(null);
-  const [loadingOrder, setLoadingOrder] = useState(false);
-  const [reason, setReason] = useState<RefundReason>("customer_request");
-  const [reasonNote, setReasonNote] = useState("");
-  const [restoreInventory, setRestoreInventory] = useState(true);
-  const [refundAmount, setRefundAmount] = useState("");
 
   useEffect(() => {
     loadRefunds();
@@ -87,7 +45,6 @@ export default function RefundsPage() {
 
   async function loadRefunds() {
     try {
-      setLoading(true);
       const res = await fetch(`/api/admin/refunds?t=${Date.now()}`, {
         cache: "no-store",
       });
@@ -102,93 +59,6 @@ export default function RefundsPage() {
     }
   }
 
-  async function loadOrder() {
-    if (!orderId.trim()) return;
-
-    try {
-      setLoadingOrder(true);
-      const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}`);
-      if (res.ok) {
-        const data = await res.json();
-        setOrder(data);
-        setRefundAmount((data.totalCents / 100).toFixed(2)); // Default to full refund
-      } else {
-        alert("Order not found");
-        setOrder(null);
-      }
-    } catch (err) {
-      console.error("Failed to load order:", err);
-      alert("Failed to load order");
-    } finally {
-      setLoadingOrder(false);
-    }
-  }
-
-  async function handleCreateRefund(e: React.FormEvent) {
-    e.preventDefault();
-
-    if (!order) {
-      alert("Please load an order first");
-      return;
-    }
-
-    const amountCents = Math.round(parseFloat(refundAmount) * 100);
-
-    if (amountCents <= 0 || amountCents > order.totalCents) {
-      alert(`Refund amount must be between $0.01 and $${(order.totalCents / 100).toFixed(2)}`);
-      return;
-    }
-
-    if (!confirm(`Process refund of $${(amountCents / 100).toFixed(2)} for order ${orderId}?`)) {
-      return;
-    }
-
-    try {
-      setProcessingRefund(true);
-      const res = await fetch("/api/admin/refunds", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          orderId,
-          reason,
-          reasonNote: reasonNote.trim() || undefined,
-          amountCents,
-          restoreInventory,
-        }),
-      });
-
-      const result = await res.json();
-
-      // The API creates a refund record before contacting the processor, so
-      // refresh for both completed and failed attempts.
-      await loadRefunds();
-
-      if (res.ok) {
-        setShowCreateModal(false);
-        resetForm();
-        alert("Refund processed successfully!");
-      } else {
-        const detail = typeof result.details === "string" ? `\n\n${result.details}` : "";
-        alert(`Failed to process refund: ${result.error || "Unknown error"}${detail}`);
-      }
-    } catch (err) {
-      console.error("Failed to create refund:", err);
-      await loadRefunds();
-      alert("Failed to process refund");
-    } finally {
-      setProcessingRefund(false);
-    }
-  }
-
-  function resetForm() {
-    setOrderId("");
-    setOrder(null);
-    setReason("customer_request");
-    setReasonNote("");
-    setRestoreInventory(true);
-    setRefundAmount("");
-  }
-
   const STATUS_TONE: Record<RefundStatus, "green" | "blue" | "red" | "amber"> = {
     completed: "green",
     processing: "blue",
@@ -198,11 +68,6 @@ export default function RefundsPage() {
 
   const money = (cents: number) =>
     `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-  function closeModal() {
-    setShowCreateModal(false);
-    resetForm();
-  }
 
   const completed = refunds.filter((r) => r.status === "completed");
   const refundedTotal = completed.reduce((sum, r) => sum + r.amountCents, 0);
@@ -274,7 +139,9 @@ export default function RefundsPage() {
                         className="mt-0.5 font-mono text-xs text-[var(--a-muted)]"
                         title={`Refund ${refund.id}${refund.stripeRefundId ? ` · ${refund.stripeRefundId}` : ""}`}
                       >
-                        Order {refund.orderId.slice(0, 14)}
+                        <Link href={`/admin/orders?order=${encodeURIComponent(refund.orderId)}`} className="hover:underline">
+                          Order {refund.orderId.slice(0, 14)}
+                        </Link>
                       </p>
                     </td>
                     <td>
@@ -325,160 +192,7 @@ export default function RefundsPage() {
         </>
       )}
 
-      {showCreateModal && (
-        <Modal
-          title="New refund"
-          description="Look up the order, choose an amount, then confirm."
-          onClose={closeModal}
-          busy={processingRefund}
-          footer={
-            <>
-              <button type="button" onClick={closeModal} className="a-btn" disabled={processingRefund}>
-                Cancel
-              </button>
-              <button type="submit" form="refund-form" className="a-btn a-btn-primary" disabled={processingRefund || !order}>
-                {processingRefund ? "Processing…" : order && refundAmount ? `Refund $${refundAmount}` : "Refund"}
-              </button>
-            </>
-          }
-        >
-          <form id="refund-form" onSubmit={handleCreateRefund} className="space-y-5">
-            <div>
-              <label htmlFor="refund-order-id" className="a-label">
-                Order ID or checkout session ID
-              </label>
-              <div className="flex gap-2">
-                <input
-                  id="refund-order-id"
-                  type="text"
-                  className="a-input flex-1 font-mono"
-                  placeholder="cs_live_… or pi_…"
-                  value={orderId}
-                  onChange={(e) => setOrderId(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      void loadOrder();
-                    }
-                  }}
-                  required
-                />
-                <button type="button" onClick={loadOrder} disabled={loadingOrder || !orderId.trim()} className="a-btn">
-                  <Search className="h-4 w-4" aria-hidden />
-                  {loadingOrder ? "Looking…" : "Look up"}
-                </button>
-              </div>
-            </div>
-
-            {order && (
-              <div className="a-panel space-y-2 text-sm">
-                <div className="flex justify-between gap-4">
-                  <span className="text-[var(--a-muted)]">Customer</span>
-                  <span className="truncate font-medium">{order.email}</span>
-                </div>
-                <div className="flex justify-between gap-4">
-                  <span className="text-[var(--a-muted)]">Order total</span>
-                  <span className="font-semibold tabular-nums">{money(order.totalCents)}</span>
-                </div>
-                <ul className="space-y-1 border-t border-[var(--a-line)] pt-2 text-xs text-[var(--a-muted)]">
-                  {order.items.map((item, idx) => (
-                    <li key={idx} className="flex justify-between gap-4">
-                      <span>
-                        {item.quantity} × {item.productName}
-                      </span>
-                      <span className="tabular-nums">{money(item.priceCents)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            <div className="grid gap-5 sm:grid-cols-2">
-              <div>
-                <label htmlFor="refund-amount" className="a-label">
-                  Amount
-                </label>
-                <div className="relative">
-                  <DollarSign
-                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--a-faint)]"
-                    aria-hidden
-                  />
-                  <input
-                    id="refund-amount"
-                    type="text"
-                    inputMode="decimal"
-                    className="a-input pl-9 tabular-nums"
-                    placeholder="0.00"
-                    value={refundAmount}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val === "" || /^\d*\.?\d*$/.test(val)) {
-                        setRefundAmount(val);
-                      }
-                    }}
-                    onBlur={(e) => {
-                      const val = parseFloat(e.target.value);
-                      if (!isNaN(val) && order) {
-                        const max = order.totalCents / 100;
-                        setRefundAmount(Math.min(val, max).toFixed(2));
-                      }
-                    }}
-                    required
-                    disabled={!order}
-                  />
-                </div>
-                <p className="a-help">{order ? `Up to ${money(order.totalCents)}` : "Look up an order first."}</p>
-              </div>
-
-              <div>
-                <label htmlFor="refund-reason" className="a-label">
-                  Reason
-                </label>
-                <select
-                  id="refund-reason"
-                  className="a-select"
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value as RefundReason)}
-                  required
-                >
-                  {Object.entries(REASON_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="refund-note" className="a-label">
-                Notes <span className="font-normal text-[var(--a-muted)]">(optional)</span>
-              </label>
-              <textarea
-                id="refund-note"
-                className="a-textarea"
-                rows={3}
-                placeholder="Anything worth remembering about this refund"
-                value={reasonNote}
-                onChange={(e) => setReasonNote(e.target.value)}
-              />
-            </div>
-
-            <label className="flex cursor-pointer items-start gap-3 text-sm">
-              <input
-                type="checkbox"
-                className="a-check mt-0.5"
-                checked={restoreInventory}
-                onChange={(e) => setRestoreInventory(e.target.checked)}
-              />
-              <span>
-                <span className="font-medium text-[var(--a-ink)]">Put items back in stock</span>
-                <span className="block text-[var(--a-muted)]">Adds the refunded items back to inventory.</span>
-              </span>
-            </label>
-          </form>
-        </Modal>
-      )}
+      {showCreateModal && <RefundDialog refunds={refunds} onClose={() => setShowCreateModal(false)} onSettled={loadRefunds} />}
     </div>
   );
 }

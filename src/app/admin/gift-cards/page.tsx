@@ -10,7 +10,7 @@ import type { GiftCard } from "@/lib/giftCards";
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 export default function GiftCardsAdminPage() {
-  const { showAlert, showConfirm } = useModal();
+  const { showAlert, showConfirm, showToast } = useModal();
   const [cards, setCards] = useState<GiftCard[] | null>(null);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
@@ -35,7 +35,7 @@ export default function GiftCardsAdminPage() {
     });
     const data = await res.json();
     if (!res.ok) await showAlert(data.error || "Something went wrong", "Error");
-    else if (action === "resend") await showAlert(`Sent ${card.code} to ${card.recipientEmail} again.`, "Email sent");
+    else if (action === "resend") showToast(`Sent ${card.code} to ${card.recipientEmail} again`);
     load();
   };
 

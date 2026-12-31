@@ -1,7 +1,11 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import PageHeader from "./_components/PageHeader";
 import { NAV_GROUPS } from "./_components/nav";
+import TodoCards from "./_components/TodoCards";
+
+export const dynamic = "force-dynamic";
 
 const MAIN_GROUPS = NAV_GROUPS.filter((g) => g.id !== "system");
 const SYSTEM_GROUP = NAV_GROUPS.find((g) => g.id === "system");
@@ -10,6 +14,12 @@ export default function AdminHomePage() {
   return (
     <div className="a-ui mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
       <PageHeader title="Dashboard" description="Everything for running Desert Candle Works, in one place." />
+
+      <section aria-label="To do" className="mb-10 min-h-[7.5rem]">
+        <Suspense fallback={<TodoSkeleton />}>
+          <TodoCards />
+        </Suspense>
+      </section>
 
       <div className="space-y-10">
         {MAIN_GROUPS.map((group) => (
@@ -70,6 +80,16 @@ export default function AdminHomePage() {
           </section>
         )}
       </div>
+    </div>
+  );
+}
+
+function TodoSkeleton() {
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-hidden>
+      {[0, 1, 2, 3].map((i) => (
+        <div key={i} className="a-card h-[7.5rem] motion-safe:animate-pulse" />
+      ))}
     </div>
   );
 }

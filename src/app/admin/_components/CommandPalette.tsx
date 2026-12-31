@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CornerDownLeft, Search } from "lucide-react";
-import { DASHBOARD_ITEM, NAV_GROUPS, type NavItem } from "./nav";
+import { CornerDownLeft, Package, Search, ShoppingCart } from "lucide-react";
+import { DASHBOARD_ITEM, NAV_GROUPS, SHORTCUTS, type NavItem } from "./nav";
 
 type Entry = NavItem & { group: string };
 
@@ -12,6 +12,34 @@ const ENTRIES: Entry[] = [
   ...NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ ...item, group: g.label }))),
 ];
 
+const SEARCHABLE: Entry[] = [...ENTRIES, ...SHORTCUTS.map((item) => ({ ...item, group: "Shortcut" }))];
+
+type Found = {
+  orders: { id: string; email: string; name: string | null; totalCents: number; createdAt: string }[];
+  products: { slug: string; name: string; sku: string | null; priceCents: number }[];
+};
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+
+function toEntries(found: Found): Entry[] {
+  return [
+    ...found.products.map((p) => ({
+      href: `/admin/products?edit=${encodeURIComponent(p.slug)}`,
+      title: p.name,
+      description: [p.sku, dollars(p.priceCents)].filter(Boolean).join(" · "),
+      icon: Package,
+      group: "Product",
+    })),
+    ...found.orders.map((o) => ({
+      href: `/admin/orders?order=${encodeURIComponent(o.id)}`,
+      title: o.name || o.email || "Walk-in customer",
+      description: `${dollars(o.totalCents)} · ${new Date(o.createdAt).toLocaleDateString()} · ${o.id}`,
+      icon: ShoppingCart,
+      group: "Order",
+    })),
+  ];
+}
+
 export default function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -19,13 +47,35 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
+  const [found, setFound] = useState<{ query: string; entries: Entry[] }>({ query: "", entries: [] });
+  const trimmed = query.trim();
+  const searching = open && trimmed.length >= 2 && found.query !== trimmed;
+
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = trimmed.toLowerCase();
     if (!q) return ENTRIES;
-    return ENTRIES.filter((e) =>
-      `${e.title} ${e.description} ${e.group}`.toLowerCase().includes(q)
-    );
-  }, [query]);
+    const pages = SEARCHABLE.filter((e) => `${e.title} ${e.description} ${e.group}`.toLowerCase().includes(q));
+    return found.query === trimmed ? [...pages, ...found.entries] : pages;
+  }, [trimmed, found]);
+
+  // Orders and products come from the server, shortly after typing stops.
+  useEffect(() => {
+    if (!open || trimmed.length < 2) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/admin/quick-search?q=${encodeURIComponent(trimmed)}`, { signal: controller.signal });
+        const entries = res.ok ? toEntries((await res.json()) as Found) : [];
+        setFound({ query: trimmed, entries });
+      } catch {
+        if (!controller.signal.aborted) setFound({ query: trimmed, entries: [] });
+      }
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, trimmed]);
 
   useEffect(() => {
     if (!open) return;
@@ -55,7 +105,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   function onKeyDown(e: React.KeyboardEvent) {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActiveIdx((i) => Math.min(i + 1, results.length - 1));
+      setActiveIdx((i) => Math.min(i + 1, Math.max(results.length - 1, 0)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActiveIdx((i) => Math.max(i - 1, 0));
@@ -69,7 +119,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   }
 
   return (
-    <div className="a-ui fixed inset-0 z-[60] flex items-start justify-center px-4 pt-[12vh]" role="dialog" aria-modal="true" aria-label="Jump to a page">
+    <div className="a-ui fixed inset-0 z-[60] flex items-start justify-center px-4 pt-[12vh]" role="dialog" aria-modal="true" aria-label="Find a page, order or product">
       <button type="button" aria-label="Close" className="a-fade-enter absolute inset-0 bg-black/30" onClick={onClose} />
       <div className="a-card a-fade-enter relative w-full max-w-lg overflow-hidden shadow-2xl">
         <div className="flex items-center gap-3 border-b border-[var(--a-line)] px-4 focus-within:shadow-[inset_0_-2px_0_var(--a-accent)]">
@@ -79,7 +129,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Jump to a page…"
+            placeholder="Find a page, order or product…"
             role="combobox"
             aria-expanded="true"
             aria-controls="admin-palette-list"
@@ -93,7 +143,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
 
         <ul ref={listRef} id="admin-palette-list" role="listbox" className="max-h-[50vh] overflow-y-auto p-2">
           {results.length === 0 && (
-            <li className="px-3 py-8 text-center text-sm text-[var(--a-muted)]">No pages match “{query}”.</li>
+            <li className="px-3 py-8 text-center text-sm text-[var(--a-muted)]">{searching ? "Searching…" : <>Nothing matches “{query}”.</>}</li>
           )}
           {results.map((entry, idx) => {
             const Icon = entry.icon;

@@ -1,18 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { ExternalLink, LogOut, Menu, Search, X } from "lucide-react";
 import { DASHBOARD_ITEM, NAV_GROUPS, activeNavItem, type NavItem } from "./nav";
 import CommandPalette from "./CommandPalette";
 
-function NavLink({ item, active }: { item: NavItem; active: boolean }) {
+function NavLink({ item, active, onNavigate }: { item: NavItem; active: boolean; onNavigate?: () => void }) {
   const Icon = item.icon;
   return (
     <Link
       href={item.href}
+      onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={[
         "relative flex h-9 items-center gap-3 rounded-lg px-3 text-sm transition-colors",
@@ -28,8 +29,23 @@ function NavLink({ item, active }: { item: NavItem; active: boolean }) {
   );
 }
 
-function SidebarContent({ pathname }: { pathname: string }) {
-  const active = activeNavItem(pathname);
+/** Reading the query string needs a Suspense boundary, so prerendering falls back to the path alone. */
+function SidebarContent({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {
+  return (
+    <Suspense fallback={<SidebarMenu pathname={pathname} onNavigate={onNavigate} />}>
+      <SidebarWithView pathname={pathname} onNavigate={onNavigate} />
+    </Suspense>
+  );
+}
+
+function SidebarWithView({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {
+  const params = useSearchParams();
+  const view = params.get("thread") ? "conversations" : params.get("view");
+  return <SidebarMenu pathname={pathname} view={view} onNavigate={onNavigate} />;
+}
+
+function SidebarMenu({ pathname, view, onNavigate }: { pathname: string; view?: string | null; onNavigate?: () => void }) {
+  const active = activeNavItem(pathname, view);
   return (
     <div className="flex h-full flex-col">
       <Link
@@ -44,14 +60,14 @@ function SidebarContent({ pathname }: { pathname: string }) {
       </Link>
 
       <nav aria-label="Admin" className="a-scroll flex-1 overflow-y-auto px-3 pb-4">
-        <NavLink item={DASHBOARD_ITEM} active={active?.href === DASHBOARD_ITEM.href} />
+        <NavLink item={DASHBOARD_ITEM} active={active?.href === DASHBOARD_ITEM.href} onNavigate={onNavigate} />
         {NAV_GROUPS.map((group) => (
           <div key={group.id} className="mt-5">
             <p className="a-section-label mb-1.5 px-3 text-[var(--a-sidebar-muted)]">{group.label}</p>
             <ul className="space-y-0.5">
               {group.items.map((item) => (
                 <li key={item.href}>
-                  <NavLink item={item} active={active?.href === item.href} />
+                  <NavLink item={item} active={active?.href === item.href} onNavigate={onNavigate} />
                 </li>
               ))}
             </ul>
@@ -141,7 +157,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
             >
               <X className="h-4 w-4" aria-hidden />
             </button>
-            <SidebarContent pathname={pathname} />
+            <SidebarContent pathname={pathname} onNavigate={() => setDrawerOpen(false)} />
           </div>
         </div>
       )}
@@ -164,7 +180,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
               className="flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg border border-[var(--a-line)] bg-[var(--a-surface)] px-3 text-left text-sm text-[var(--a-faint)] transition-colors hover:border-[var(--a-line-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--a-accent)] sm:max-w-md"
             >
               <Search className="h-4 w-4 shrink-0" aria-hidden />
-              <span className="flex-1 truncate">Jump to a page…</span>
+              <span className="flex-1 truncate">Find a page, order or product…</span>
               <span className="a-kbd hidden sm:inline-flex">Ctrl K</span>
             </button>
 

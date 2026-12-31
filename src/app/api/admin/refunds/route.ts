@@ -5,6 +5,7 @@ import { getOrderById, deductPoints } from "@/lib/userStore";
 import { incrStock, incrVariantStock } from "@/lib/productsStore";
 import {
   createRefund,
+  getOrderRefundTotal,
   listRefunds,
   updateRefundStatus,
   type Refund,
@@ -75,11 +76,12 @@ export async function POST(req: NextRequest) {
     }
 
     // Determine refund amount (full or partial)
-    const refundAmountCents = body.amountCents || order.totalCents;
+    const refundableCents = order.totalCents - (await getOrderRefundTotal(order.id));
+    const refundAmountCents = body.amountCents || refundableCents;
 
-    if (refundAmountCents > order.totalCents) {
+    if (!Number.isInteger(refundAmountCents) || refundAmountCents <= 0 || refundAmountCents > refundableCents) {
       return NextResponse.json(
-        { error: "Refund amount cannot exceed order total" },
+        { error: `Refund amount must be between $0.01 and $${(refundableCents / 100).toFixed(2)}` },
         { status: 400 }
       );
     }

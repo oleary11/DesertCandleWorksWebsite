@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { updateOrderShipping } from "@/lib/userStore";
+import { getOrderById, updateOrderShipping } from "@/lib/userStore";
 import { sendPremiumShippingEmail, sendPremiumDeliveryEmail } from "@/lib/shipmentEmails";
 import { getAdminSession } from "@/lib/adminSession";
 
@@ -23,6 +23,15 @@ export async function POST(req: NextRequest) {
     // Validate input
     if (!orderId || typeof orderId !== "string") {
       return NextResponse.json({ error: "Order ID is required" }, { status: 400 });
+    }
+
+    // Local pickup: nothing was shipped, so there's no tracking number and no delivery email.
+    if (shippingStatus === "delivered" && !trackingNumber) {
+      const order = await getOrderById(orderId);
+      if (order?.isLocalPickup) {
+        const pickedUp = await updateOrderShipping(orderId, undefined, "delivered");
+        return NextResponse.json({ success: true, order: pickedUp, message: "Order marked as picked up" });
+      }
     }
 
     if (!trackingNumber || typeof trackingNumber !== "string") {

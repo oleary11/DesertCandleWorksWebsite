@@ -1,7 +1,9 @@
 "use client";
 
-import { createContext, useContext, useState, ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, ReactNode } from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Check, X } from "lucide-react";
 
 /* ---------- Types ---------- */
 type ModalButton = {
@@ -17,12 +19,21 @@ type ModalConfig = {
   onClose?: () => void;
 };
 
+type Toast = {
+  id: number;
+  message: string;
+  action?: { label: string; href: string };
+};
+
 type ModalContextType = {
+  /** Resolves when the message is dismissed, however that happens (OK, backdrop or Escape). */
   showAlert: (message: string, title?: string) => Promise<void>;
   showConfirm: (message: string, title?: string) => Promise<boolean>;
   showPrompt: (message: string, title?: string, defaultValue?: string) => Promise<string | null>;
   showModal: (config: Omit<ModalConfig, "buttons"> & { buttons?: ModalButton[] }) => void;
   closeModal: () => void;
+  /** Small notice that fades on its own. For good news; use showAlert for errors. */
+  showToast: (message: string, action?: Toast["action"]) => void;
 };
 
 /* ---------- Context ---------- */
@@ -31,117 +42,166 @@ const ModalContext = createContext<ModalContextType | null>(null);
 /* ---------- Provider ---------- */
 export function ModalProvider({ children }: { children: ReactNode }) {
   const [modalConfig, setModalConfig] = useState<ModalConfig | null>(null);
-  const [resolvePromise, setResolvePromise] = useState<((value: boolean) => void) | null>(null);
   const [promptConfig, setPromptConfig] = useState<{ message: string; title: string; defaultValue: string } | null>(null);
-  const [promptResolve, setPromptResolve] = useState<((value: string | null) => void) | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  // What to do if the open dialog is dismissed without pressing one of its buttons.
+  const dismissRef = useRef<(() => void) | null>(null);
+  const promptRef = useRef<((value: string | null) => void) | null>(null);
+  const toastId = useRef(0);
 
-  const closeModal = () => {
-    setModalConfig(null);
-    if (resolvePromise) {
-      resolvePromise(false);
-      setResolvePromise(null);
-    }
-  };
+  const value = useMemo<ModalContextType>(() => {
+    const open = (config: ModalConfig, onDismiss: (() => void) | null) => {
+      // A dialog replaced by another counts as dismissed, so nothing waits forever.
+      const previous = dismissRef.current;
+      dismissRef.current = onDismiss;
+      previous?.();
+      setModalConfig(config);
+    };
 
-  const showAlert = (message: string, title?: string): Promise<void> => {
-    return new Promise((resolve) => {
-      setModalConfig({
-        title: title || "Notice",
-        message,
-        buttons: [
-          {
-            label: "OK",
-            variant: "primary",
-            onClick: () => {
-              closeModal();
-              resolve();
+    const close = (then?: () => void) => {
+      dismissRef.current = null;
+      setModalConfig(null);
+      then?.();
+    };
+
+    return {
+      closeModal: () => close(dismissRef.current ?? undefined),
+
+      showAlert: (message, title) =>
+        new Promise<void>((resolve) => {
+          open(
+            {
+              title: title || "Notice",
+              message,
+              buttons: [{ label: "OK", variant: "primary", onClick: () => close(resolve) }],
             },
-          },
-        ],
-      });
-    });
-  };
+            resolve
+          );
+        }),
 
-  const showConfirm = (message: string, title?: string): Promise<boolean> => {
-    return new Promise((resolve) => {
-      setResolvePromise(() => resolve);
-      setModalConfig({
-        title: title || "Confirm",
-        message,
-        buttons: [
-          {
-            label: "Cancel",
-            variant: "secondary",
-            onClick: () => {
-              setModalConfig(null);
-              resolve(false);
-              setResolvePromise(null);
+      showConfirm: (message, title) =>
+        new Promise<boolean>((resolve) => {
+          open(
+            {
+              title: title || "Confirm",
+              message,
+              buttons: [
+                { label: "Cancel", variant: "secondary", onClick: () => close(() => resolve(false)) },
+                { label: "OK", variant: "primary", onClick: () => close(() => resolve(true)) },
+              ],
             },
-          },
+            () => resolve(false)
+          );
+        }),
+
+      showPrompt: (message, title, defaultValue) =>
+        new Promise<string | null>((resolve) => {
+          promptRef.current?.(null);
+          promptRef.current = resolve;
+          setPromptConfig({ message, title: title || "Enter Value", defaultValue: defaultValue || "" });
+        }),
+
+      showModal: (config) =>
+        open(
           {
-            label: "OK",
-            variant: "primary",
-            onClick: () => {
-              setModalConfig(null);
-              resolve(true);
-              setResolvePromise(null);
-            },
+            title: config.title,
+            message: config.message,
+            // Picking any button closes the dialog first, then runs its action.
+            buttons: (config.buttons ?? [{ label: "OK", variant: "primary" as const, onClick: () => config.onClose?.() }]).map((b) => ({
+              ...b,
+              onClick: () => close(b.onClick),
+            })),
           },
-        ],
-      });
-    });
-  };
+          config.onClose ?? null
+        ),
 
-  const showPrompt = (message: string, title?: string, defaultValue?: string): Promise<string | null> => {
-    return new Promise((resolve) => {
-      setPromptResolve(() => resolve);
-      setPromptConfig({
-        message,
-        title: title || "Enter Value",
-        defaultValue: defaultValue || "",
-      });
-    });
-  };
+      showToast: (message, action) => setToast({ id: ++toastId.current, message, action }),
+    };
+  }, []);
 
-  const showModal = (config: Omit<ModalConfig, "buttons"> & { buttons?: ModalButton[] }) => {
-    setModalConfig({
-      title: config.title,
-      message: config.message,
-      buttons: config.buttons || [
-        {
-          label: "OK",
-          variant: "primary",
-          onClick: () => {
-            closeModal();
-            config.onClose?.();
-          },
-        },
-      ],
-      onClose: config.onClose,
-    });
+  const settlePrompt = (answer: string | null) => {
+    const resolve = promptRef.current;
+    promptRef.current = null;
+    setPromptConfig(null);
+    resolve?.(answer);
   };
 
   return (
-    <ModalContext.Provider value={{ showAlert, showConfirm, showPrompt, showModal, closeModal }}>
+    <ModalContext.Provider value={value}>
       {children}
-      {modalConfig && <ModalDialog config={modalConfig} onBackdropClick={closeModal} />}
+      {modalConfig && <ModalDialog config={modalConfig} onBackdropClick={value.closeModal} />}
       {promptConfig && (
-        <PromptDialog
-          config={promptConfig}
-          onCancel={() => {
-            setPromptConfig(null);
-            promptResolve?.(null);
-            setPromptResolve(null);
-          }}
-          onSubmit={(value) => {
-            setPromptConfig(null);
-            promptResolve?.(value);
-            setPromptResolve(null);
-          }}
-        />
+        <PromptDialog config={promptConfig} onCancel={() => settlePrompt(null)} onSubmit={(v) => settlePrompt(v)} />
       )}
+      {/* Always mounted, so screen readers announce what appears in it. */}
+      <div role="status" aria-live="polite">
+        {toast && <ToastNotice key={toast.id} toast={toast} onDone={() => setToast(null)} />}
+      </div>
     </ModalContext.Provider>
   );
+}
+
+/* ---------- Toast ---------- */
+function ToastNotice({ toast, onDone }: { toast: Toast; onDone: () => void }) {
+  const [paused, setPaused] = useState(false);
+  const isAdmin = usePathname()?.startsWith("/admin");
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
+
+  useEffect(() => {
+    if (paused) return;
+    const timer = setTimeout(() => doneRef.current(), toast.action ? 6000 : 4000);
+    return () => clearTimeout(timer);
+  }, [paused, toast.action]);
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-5 z-[10010] flex justify-center px-4">
+      <div
+        onMouseEnter={() => setPaused(true)}
+        onMouseLeave={() => setPaused(false)}
+        onFocus={() => setPaused(true)}
+        onBlur={() => setPaused(false)}
+        className={`pointer-events-auto flex max-w-md items-center gap-3 px-4 py-3 text-sm shadow-lg motion-safe:animate-[toast-in_.18s_ease-out] ${
+          isAdmin ? "rounded-xl bg-[#2f2a25] text-white" : "rounded-full bg-[#2f2a25] pl-5 text-white"
+        }`}
+      >
+        <Check className="h-4 w-4 shrink-0 text-[#d9a66c]" aria-hidden />
+        <span className="min-w-0 [overflow-wrap:anywhere]">{toast.message}</span>
+        {toast.action && (
+          <Link
+            href={toast.action.href}
+            onClick={onDone}
+            className="shrink-0 rounded px-1 font-semibold !text-white underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d9a66c]"
+          >
+            {toast.action.label}
+          </Link>
+        )}
+        <button
+          type="button"
+          onClick={onDone}
+          aria-label="Dismiss"
+          className="-mr-1 shrink-0 rounded-full p-1 text-white/70 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#d9a66c]"
+        >
+          <X className="h-4 w-4" aria-hidden />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Escape closes the top dialog only, not the editor or modal underneath it. */
+function useEscape(onEscape: () => void) {
+  const ref = useRef(onEscape);
+  ref.current = onEscape;
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      ref.current();
+    }
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 }
 
 /* ---------- Hook ---------- */
@@ -155,6 +215,7 @@ export function useModal() {
 
 /* ---------- Modal Dialog Component ---------- */
 function ModalDialog({ config, onBackdropClick }: { config: ModalConfig; onBackdropClick: () => void }) {
+  useEscape(onBackdropClick);
   const getButtonClass = (variant?: string) => {
     switch (variant) {
       case "primary":
@@ -176,7 +237,7 @@ function ModalDialog({ config, onBackdropClick }: { config: ModalConfig; onBackd
           ? "a-btn border-[#b42318] bg-[#b42318] text-white hover:bg-[#912018]"
           : "a-btn";
     return (
-      <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/40 sm:items-center sm:p-4" role="alertdialog" aria-modal="true" aria-label={config.title}>
+      <div className="fixed inset-0 z-[10000] flex items-end justify-center bg-black/40 sm:items-center sm:p-4" role="alertdialog" aria-modal="true" aria-label={config.title}>
         <div className="absolute inset-0" onClick={onBackdropClick} />
         <div className="admin a-ui a-dialog a-fade-enter relative flex w-full max-w-md flex-col rounded-t-[var(--a-radius)] border border-[var(--a-line)] shadow-2xl sm:rounded-[var(--a-radius)]">
           <div className="px-6 pb-2 pt-5">
@@ -201,7 +262,7 @@ function ModalDialog({ config, onBackdropClick }: { config: ModalConfig; onBackd
   }
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
       {/* Backdrop */}
       <div className="absolute inset-0" onClick={onBackdropClick} />
 
@@ -243,11 +304,12 @@ function PromptDialog({
   onSubmit: (value: string) => void;
 }) {
   const [value, setValue] = useState(config.defaultValue);
+  useEscape(onCancel);
   const isAdmin = usePathname()?.startsWith("/admin");
 
   if (isAdmin) {
     return (
-      <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/40 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={config.title}>
+      <div className="fixed inset-0 z-[10000] flex items-end justify-center bg-black/40 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={config.title}>
         <div className="absolute inset-0" onClick={onCancel} />
         <form
           className="admin a-ui a-dialog a-fade-enter relative flex w-full max-w-md flex-col rounded-t-[var(--a-radius)] border border-[var(--a-line)] shadow-2xl sm:rounded-[var(--a-radius)]"
@@ -265,9 +327,6 @@ function PromptDialog({
                 className="a-input"
                 value={value}
                 onChange={(e) => setValue(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") onCancel();
-                }}
                 autoFocus
               />
             </label>
@@ -286,7 +345,7 @@ function PromptDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
       {/* Backdrop */}
       <div className="absolute inset-0" onClick={onCancel} />
 
@@ -306,11 +365,7 @@ function PromptDialog({
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                onSubmit(value);
-              } else if (e.key === "Escape") {
-                onCancel();
-              }
+              if (e.key === "Enter") onSubmit(value);
             }}
             autoFocus
           />

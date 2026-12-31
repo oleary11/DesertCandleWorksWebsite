@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState, useRef, useCallback, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useState, useRef, useCallback, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   Download,
   FileSpreadsheet,
@@ -30,6 +31,8 @@ import PageHeader from "../_components/PageHeader";
 import { Badge, FilterSelect, FormSection, Menu, MenuItem, MenuLabel } from "../_components/ui";
 import CandleSpinner from "@/components/CandleSpinner";
 import { useModal } from "@/hooks/useModal";
+import { applyDraft, changedKeys, draftPatch, type ProductDraft } from "@/lib/productDraft";
+import { PriceCell, StockDialog } from "./QuickEdit";
 import QRCode from "qrcode";
 import * as XLSX from "xlsx";
 
@@ -804,23 +807,25 @@ function HomeGoodsSquareSection(props: {
   setEditing: React.Dispatch<React.SetStateAction<Product | null>>;
   showAlert: (message: string, title?: string) => Promise<void>;
   showConfirm: (message: string, title?: string) => Promise<boolean>;
+  showToast: (message: string) => void;
+  setError: (message: string) => void;
   setSaving: (v: boolean) => void;
   setSavingLabel: (v: string) => void;
   load: () => Promise<void>;
 }) {
-  const { editing, setEditing, showAlert, showConfirm, setSaving, setSavingLabel, load } = props;
+  const { editing, setEditing, showAlert, showConfirm, showToast, setError, setSaving, setSavingLabel, load } = props;
 
   async function createStripeProduct() {
     if (!editing.name.trim()) {
-      await showAlert("Please enter a product name first", "Missing Information");
+      setError("Please enter a product name first");
       return;
     }
     if (!editing.price || editing.price <= 0) {
-      await showAlert("Please enter a valid default price first", "Missing Information");
+      setError("Please enter a valid default price first");
       return;
     }
     if (!editing.bottleOptions || editing.bottleOptions.length === 0) {
-      await showAlert("Select at least one bottle option first", "Missing Information");
+      setError("Select at least one bottle option first");
       return;
     }
 
@@ -877,10 +882,7 @@ function HomeGoodsSquareSection(props: {
 
       await load();
       setSaving(false);
-      await showAlert(
-        `Stripe product created and saved successfully!\n\nProduct ID: ${data.productId}\nBottle prices: ${data.priceCount || bottleOptions.length}`,
-        "Success",
-      );
+      showToast("Stripe product created");
     } catch (err) {
       setSaving(false);
       await showAlert(err instanceof Error ? err.message : "Failed to create Stripe product", "Error");
@@ -891,15 +893,15 @@ function HomeGoodsSquareSection(props: {
 
   async function createSquareProduct() {
     if (!editing.name.trim()) {
-      await showAlert("Please enter a product name first", "Missing Information");
+      setError("Please enter a product name first");
       return;
     }
     if (!editing.price || editing.price <= 0) {
-      await showAlert("Please enter a valid default price first", "Missing Information");
+      setError("Please enter a valid default price first");
       return;
     }
     if (!editing.bottleOptions || editing.bottleOptions.length === 0) {
-      await showAlert("Select at least one bottle option first", "Missing Information");
+      setError("Select at least one bottle option first");
       return;
     }
 
@@ -967,11 +969,7 @@ function HomeGoodsSquareSection(props: {
 
       await load();
       setSaving(false);
-      await showAlert(
-        `Square catalog item ${wasRecreate ? "re-created" : "created"} and saved successfully!\n\nCatalog Item ID: ${data.catalogItemId}\nVariations: ${data.variationCount}\nImages: ${data.imageCount}` +
-          (wasRecreate ? "\n\nThe previous Square item was replaced automatically." : ""),
-        "Success"
-      );
+      showToast(wasRecreate ? "Square item re-created" : "Square item created");
     } catch (err) {
       setSaving(false);
       await showAlert(err instanceof Error ? err.message : "Failed to create Square product", "Error");
@@ -990,7 +988,7 @@ function HomeGoodsSquareSection(props: {
       const data = (await res.json()) as { error?: string; message?: string };
       if (!res.ok) throw new Error(data.error || "Failed to sync stock");
       setSaving(false);
-      await showAlert(`Stock synced to Square successfully!\n\n${data.message}`, "Success");
+      showToast("Stock synced to Square");
     } catch (err) {
       setSaving(false);
       await showAlert(err instanceof Error ? err.message : "Failed to sync stock to Square", "Error");
@@ -1013,10 +1011,7 @@ function HomeGoodsSquareSection(props: {
       if (!res.ok) throw new Error(data.error || "Failed to sync details");
       const r = data.results?.[0];
       setSaving(false);
-      await showAlert(
-        `Product details synced to Square!\n\nImages uploaded: ${r?.imagesUploaded ?? 0} / ${r?.totalImages ?? 0}`,
-        "Success"
-      );
+      showToast("Product details synced to Square");
     } catch (err) {
       setSaving(false);
       await showAlert(err instanceof Error ? err.message : "Failed to sync details to Square", "Error");
@@ -1109,8 +1104,21 @@ function HomeGoodsSquareSection(props: {
 }
 
 /* ---------- Component ---------- */
+const STRIPE_PRICE_NOTE =
+  "Checkout charges the Stripe price, which stays the same. To change it, clear the Stripe Price ID in the editor and create a new one.";
+const DRAFTS_KEY = "dcw:product-drafts";
+
 export default function AdminProductsPage() {
-  const { showAlert, showConfirm, showPrompt } = useModal();
+  return (
+    <Suspense fallback={null}>
+      <ProductsPage />
+    </Suspense>
+  );
+}
+
+function ProductsPage() {
+  const { showAlert, showConfirm, showPrompt, showModal, showToast } = useModal();
+  const params = useSearchParams();
   const [items, setItems] = useState<Product[]>([]);
   const [globalScents, setGlobalScents] = useState<GlobalScent[]>([]);
   const [alcoholTypes, setAlcoholTypes] = useState<AlcoholType[]>([]);
@@ -1146,7 +1154,11 @@ export default function AdminProductsPage() {
   const [scentDropdownOpen, setScentDropdownOpen] = useState(false);
 
   // Staged local drafts keyed by slug (full product objects)
-  const [staged, setStaged] = useState<Record<string, Product>>({});
+  const [staged, setStaged] = useState<Record<string, ProductDraft<Product>>>({});
+  const [draftsLoaded, setDraftsLoaded] = useState(false);
+  // The product as it was when the editor opened: `base` is the published version, `initial` what the form started with
+  const editorStart = useRef<{ base: Product | null; initial: Product } | null>(null);
+  const [stockEditing, setStockEditing] = useState<Product | null>(null);
   const [slugTouched, setSlugTouched] = useState(false);
   const [slugError, setSlugError] = useState<string | null>(null);
 
@@ -1253,11 +1265,60 @@ export default function AdminProductsPage() {
   const isServerItem = useCallback((slug: string) => items.some((x) => x.slug === slug), [items]);
   const hasDraft = useCallback((slug: string) => staged[slug] !== undefined, [staged]);
 
+  // Drafts are kept in this browser, so a refresh or a closed tab doesn't lose them.
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "{}");
+      if (saved && typeof saved === "object") setStaged(saved);
+    } catch {
+      // Unreadable drafts: start clean
+    }
+    setDraftsLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!draftsLoaded) return;
+    try {
+      if (Object.keys(staged).length === 0) localStorage.removeItem(DRAFTS_KEY);
+      else localStorage.setItem(DRAFTS_KEY, JSON.stringify(staged));
+    } catch {
+      // Storage full or blocked: drafts still work until the page closes
+    }
+  }, [staged, draftsLoaded]);
+
+  // Drop drafts that no longer change anything (published from another tab, say).
+  useEffect(() => {
+    if (items.length === 0) return;
+    setStaged((prev) => {
+      const keep = Object.entries(prev).filter(([slug, draft]) => {
+        const current = items.find((p) => p.slug === slug);
+        return !current || !draft.base || Object.keys(draftPatch(draft, current)).length > 0;
+      });
+      return keep.length === Object.keys(prev).length ? prev : Object.fromEntries(keep);
+    });
+  }, [items, draftsLoaded]);
+
+  const editorDirty = !!editing && !!editorStart.current && JSON.stringify(editing) !== JSON.stringify(editorStart.current.initial);
+
+  // The open editor isn't saved yet, so warn before the tab closes.
+  useEffect(() => {
+    if (!editorDirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [editorDirty]);
+
+  // A form message goes away once something is changed.
+  useEffect(() => setError(null), [editing]);
+
   // merged view = server items overlayed with staged changes/new items
   const merged = useMemo(() => {
     const bySlug = new Map<string, Product>();
     for (const p of items) bySlug.set(p.slug, p);
-    for (const [slug, p] of Object.entries(staged)) bySlug.set(slug, p);
+    for (const [slug, draft] of Object.entries(staged)) {
+      const current = bySlug.get(slug);
+      bySlug.set(slug, current ? applyDraft(draft, current) : draft.product);
+    }
     return Array.from(bySlug.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [items, staged]);
 
@@ -1666,19 +1727,22 @@ export default function AdminProductsPage() {
 
   /* ---------- Drafting & Publishing ---------- */
 
-  // Stage (no network): create/replace a draft for slug
-  function stageProduct(p: Product) {
+  // Stage (no network): create/replace a draft for slug. False when it can't be saved yet.
+  function stageProduct(p: Product, base: Product | null = items.find((x) => x.slug === p.slug) ?? null): boolean {
     const slug = (p.slug || "").trim();
     if (!slug) {
       setSlugError("Slug is required");
-      return;
+      return false;
     }
     if (!SLUG_REGEX.test(slug)) {
       setSlugError("Use lowercase letters/numbers with single hyphens");
-      return;
+      return false;
     }
     setSlugError(null);
-    setStaged((prev) => ({ ...prev, [slug]: { ...p, slug } }));
+    const draft = { base, product: { ...p, slug } };
+    if (base && changedKeys(draft).length === 0) discardDraft(slug);
+    else setStaged((prev) => ({ ...prev, [slug]: draft }));
+    return true;
   }
 
   // Remove a staged draft (undo)
@@ -1690,72 +1754,86 @@ export default function AdminProductsPage() {
     });
   }
 
-  // Publish a single product: POST (new) or PATCH (existing)
-  async function publishOne(slug: string) {
-    const draft = staged[slug];
-    if (!draft) return;
+  async function discardAll() {
+    const count = Object.keys(staged).length;
+    if (count > 1 && !(await showConfirm(`Discard ${count} unpublished changes?`, "Discard all"))) return;
+    setStaged({});
+  }
 
-    // eslint-disable-next-line no-console
-    console.log("[Admin] Publishing product:", slug, draft);
+  /** Send one draft to the server. Returns what went wrong, or null when it's published. */
+  async function sendDraft({ base, product }: ProductDraft<Product>): Promise<string | null> {
+    const { slug } = product;
+    try {
+      let res: Response;
+      if (base) {
+        // Compare with the live product, so stock sold since the edit began is kept.
+        const liveRes = await fetch(`/api/admin/products/${slug}`, { cache: "no-store" });
+        if (liveRes.status === 404) return `${product.name} no longer exists. Discard this change.`;
+        if (!liveRes.ok) return `Couldn't load ${product.name} (${liveRes.status}).`;
+        const { product: live } = (await liveRes.json()) as { product: Product };
+        const patch = draftPatch({ base, product }, live);
+        if (Object.keys(patch).length === 0) return null;
+        res = await fetch(`/api/admin/products/${slug}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+      } else {
+        if (isServerItem(slug)) return `A product with the URL "${slug}" already exists.`;
+        res = await fetch("/api/admin/products", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(product),
+        });
+      }
+      if (res.ok) return null;
+      const j = (await res.json().catch(() => ({}))) as { error?: string };
+      return j.error || `Publish failed (${res.status})`;
+    } catch {
+      return "Couldn't reach the server. Check your connection and try again.";
+    }
+  }
 
+  /** Publish a product, with the "Publishing…" overlay around it. True when it worked. */
+  async function publish(draft: ProductDraft<Product>, onError: (message: string) => void): Promise<boolean> {
     setSavingLabel("Publishing…");
     setSaving(true);
-    setError(null);
-
-    const isNew = !isServerItem(slug);
-    // eslint-disable-next-line no-console
-    console.log(`[Admin] ${isNew ? "Creating new" : "Updating existing"} product`);
-
-    const res = await fetch(isNew ? "/api/admin/products" : `/api/admin/products/${slug}`, {
-      method: isNew ? "POST" : "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(draft),
-    });
-
-    // eslint-disable-next-line no-console
-    console.log("[Admin] Response status:", res.status);
-
-    if (!res.ok) {
-      const j = (await res.json().catch(() => ({}))) as { error?: string };
-      // eslint-disable-next-line no-console
-      console.error("[Admin] Publish failed:", j);
-      const errorMsg = j.error || `Publish failed (${res.status})`;
-      setError(errorMsg);
-      await showAlert(`Failed to publish product:\n\n${errorMsg}`, "Error");
-    } else {
-      // eslint-disable-next-line no-console
-      console.log("[Admin] Publish successful");
-      discardDraft(slug);
+    const problem = await sendDraft(draft);
+    if (!problem) {
+      discardDraft(draft.product.slug);
       await load();
     }
     setSaving(false);
+    if (problem) onError(problem);
+    else showToast(`Published ${draft.product.name}`);
+    return !problem;
   }
 
-  // Publish all drafts
+  async function publishOne(slug: string) {
+    const draft = staged[slug];
+    if (draft) await publish(draft, (message) => void showAlert(message, "Couldn't publish"));
+  }
+
+  // Publish all drafts, stopping at the first problem
   async function publishAll() {
-    const slugs = Object.keys(staged);
+    const drafts = Object.entries(staged);
     setSavingLabel("Publishing all…");
     setSaving(true);
-    setError(null);
-    for (const slug of slugs) {
-      const isNew = !isServerItem(slug);
-      const res = await fetch(isNew ? "/api/admin/products" : `/api/admin/products/${slug}`, {
-        method: isNew ? "POST" : "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(staged[slug]),
-      });
-      if (!res.ok) {
-        const j = (await res.json().catch(() => ({}))) as { error?: string };
-        const errorMsg = j.error || `Publish failed for ${slug}`;
-        setError(errorMsg);
-        await showAlert(`Failed to publish product "${slug}":\n\n${errorMsg}`, "Error");
-        setSaving(false);
-        return; // stop on first failure
+    let done = 0;
+    let problem: string | null = null;
+    for (const [slug, draft] of drafts) {
+      problem = await sendDraft(draft);
+      if (problem) {
+        problem = `${draft.product.name}: ${problem}`;
+        break;
       }
+      discardDraft(slug);
+      done++;
     }
-    setStaged({});
-    await load();
+    if (done > 0) await load();
     setSaving(false);
+    if (problem) await showAlert(`${problem}${done > 0 ? `\n\n${done} published before this one.` : ""}`, "Couldn't publish");
+    else showToast(`Published ${done} ${done === 1 ? "product" : "products"}`);
   }
 
   // Delete (server)
@@ -1764,7 +1842,12 @@ export default function AdminProductsPage() {
     if (!confirmed) return;
     discardDraft(slug);
     const res = await fetch(`/api/admin/products/${slug}`, { method: "DELETE" });
-    if (res.ok) await load();
+    if (res.ok) {
+      showToast(`Deleted ${slug}`);
+      await load();
+    } else {
+      await showAlert(`Couldn't delete ${slug} (${res.status}).`, "Error");
+    }
   }
 
   // Image upload (supports multiple images)
@@ -1980,7 +2063,7 @@ export default function AdminProductsPage() {
 
   // Next SKU for new product modal
   const nextSku = useMemo(() => {
-    const allSkus = [...items.map((i) => i.sku), ...Object.values(staged).map((d) => d.sku)].filter(Boolean);
+    const allSkus = [...items.map((i) => i.sku), ...Object.values(staged).map((d) => d.product.sku)].filter(Boolean);
     return computeNextSku(allSkus);
   }, [items, staged]);
 
@@ -2332,13 +2415,112 @@ export default function AdminProductsPage() {
   }
 
   function openEditor(p: Product) {
+    editorStart.current = { base: items.find((x) => x.slug === p.slug) ?? null, initial: p };
     setEditing(p);
     setSlugTouched(true);
     setSlugError(null);
     setError(null);
   }
 
+  /** Close button, backdrop and Cancel: never drops edits without asking. */
+  function requestCloseEditor() {
+    if (!editorDirty) return closeEditor();
+    showModal({
+      title: "Save your changes?",
+      message: "You have edits that aren't saved yet.",
+      buttons: [
+        { label: "Keep editing", onClick: () => {} },
+        { label: "Discard", variant: "danger", onClick: closeEditor },
+        { label: "Save draft", variant: "primary", onClick: saveEditorDraft },
+      ],
+    });
+  }
+
+  function editorProblem(p: Product): string | null {
+    if (!p.name.trim()) return "Add a product name.";
+    if (!SLUG_REGEX.test(p.slug.trim())) return "Fix the URL slug: lowercase letters and numbers with single hyphens.";
+    if (!(p.price > 0)) return "Add a price.";
+    if (!p.sku.trim()) return "Add a SKU.";
+    if (!editorStart.current?.base && isServerItem(p.slug)) return `A product with the URL "${p.slug}" already exists.`;
+    return null;
+  }
+
+  function saveEditorDraft() {
+    if (!editing) return;
+    if (!stageProduct(editing, editorStart.current?.base ?? null)) {
+      setError("Fix the URL slug before saving.");
+      return;
+    }
+    closeEditor();
+  }
+
+  async function publishEditor() {
+    if (!editing) return;
+    const problem = editorProblem(editing);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    const product = { ...editing, slug: editing.slug.trim() };
+    if (await publish({ base: editorStart.current?.base ?? null, product }, setError)) closeEditor();
+  }
+
+  function saveStock(p: Product, stock: Record<string, number>, publishNow: boolean) {
+    const base = items.find((x) => x.slug === p.slug) ?? null;
+    const product: Product = p.variantConfig
+      ? {
+          ...p,
+          variantConfig: {
+            ...p.variantConfig,
+            variantData: {
+              ...p.variantConfig.variantData,
+              ...Object.fromEntries(Object.entries(stock).map(([id, n]) => [id, { ...p.variantConfig!.variantData[id], stock: n }])),
+            },
+          },
+        }
+      : { ...p, stock: stock.base };
+    setStockEditing(null);
+    stageProduct(product, base);
+    if (publishNow) void publish({ base, product }, (message) => void showAlert(message, "Couldn't publish"));
+  }
+
+  /** Candles without sizes are charged at their Stripe price, which a price edit here doesn't touch. */
+  function stripePriceLags(p: Product) {
+    const live = items.find((x) => x.slug === p.slug);
+    return (
+      !!live &&
+      p.productType !== "home_goods" &&
+      !p.variantConfig?.sizes?.length &&
+      !!p.stripePriceId &&
+      p.stripePriceId === live.stripePriceId &&
+      p.price !== live.price
+    );
+  }
+
+  // Links from the dashboard and Ctrl+K: ?edit=slug, ?new=1, ?stock=out
+  useEffect(() => {
+    if (loading) return;
+    const slug = params.get("edit");
+    if (slug) {
+      const target = merged.find((p) => p.slug === slug);
+      if (target) openEditor(target);
+      else showToast("That product no longer exists");
+    } else if (params.get("new")) {
+      openNewProduct();
+    } else if (params.get("stock") === "out") {
+      clearFilters();
+      setStockFilter("out-of-stock");
+      setVisibleFilter("visible");
+    } else {
+      return;
+    }
+    window.history.replaceState(null, "", "/admin/products");
+    // Runs for the address only; the rest is read once when it changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params, loading]);
+
   function closeEditor() {
+    editorStart.current = null;
     setEditing(null);
     setSlugTouched(false);
     setSlugError(null);
@@ -2348,6 +2530,7 @@ export default function AdminProductsPage() {
   function openNewProduct() {
     const p = emptyProduct();
     p.sku = nextSku; // default auto-increment
+    editorStart.current = { base: null, initial: p };
     setEditing(p);
     setSlugTouched(false);
     setSlugError(null);
@@ -2466,7 +2649,7 @@ export default function AdminProductsPage() {
             They won&apos;t show on the site until you publish.
           </p>
           <div className="flex gap-2">
-            <button className="a-btn a-btn-sm" onClick={() => setStaged({})} disabled={saving}>
+            <button className="a-btn a-btn-sm" onClick={() => void discardAll()} disabled={saving}>
               Discard all
             </button>
             <button className="a-btn a-btn-primary a-btn-sm" onClick={publishAll} disabled={saving}>
@@ -2710,7 +2893,18 @@ export default function AdminProductsPage() {
                             </span>
                           </button>
                         </td>
-                        <td className="a-num font-medium">${p.price.toFixed(2)}</td>
+                        <td className="a-num font-medium">
+                          {p.variantConfig?.sizes?.length ? (
+                            <>${p.price.toFixed(2)}</>
+                          ) : (
+                            <PriceCell price={p.price} name={p.name} onSave={(price) => stageProduct({ ...p, price })} />
+                          )}
+                          {stripePriceLags(p) && (
+                            <span className="mt-1 block text-xs font-normal text-[#8a5a06]" title={STRIPE_PRICE_NOTE}>
+                              Checkout price won&apos;t change
+                            </span>
+                          )}
+                        </td>
                         <td className="a-num">
                           {p.materialCost ? (
                             <>
@@ -2724,7 +2918,21 @@ export default function AdminProductsPage() {
                         <td>
                           <Badge>{p.alcoholType ?? "Other"}</Badge>
                         </td>
-                        <td className={`a-num font-medium ${stock === 0 ? "text-[var(--a-faint)]" : ""}`}>{stock}</td>
+                        <td className={`a-num font-medium ${stock === 0 ? "text-[var(--a-faint)]" : ""}`}>
+                          {p.productType === "home_goods" ? (
+                            stock
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setStockEditing(p)}
+                              aria-label={`Change stock of ${p.name}, now ${stock}`}
+                              title="Click to change"
+                              className="-mr-2 rounded-md px-2 py-1 tabular-nums hover:bg-[var(--a-tint)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--a-accent)]"
+                            >
+                              {stock}
+                            </button>
+                          )}
+                        </td>
                         <td className="text-center">
                           <button
                             type="button"
@@ -2808,6 +3016,11 @@ export default function AdminProductsPage() {
                         <Pencil className="h-3.5 w-3.5" aria-hidden />
                         Edit
                       </button>
+                      {p.productType !== "home_goods" && (
+                        <button className="a-btn a-btn-sm flex-1" onClick={() => setStockEditing(p)}>
+                          Stock
+                        </button>
+                      )}
                       {isDraft && (
                         <>
                           <button className="a-btn a-btn-sm" onClick={() => discardDraft(p.slug)}>
@@ -2837,7 +3050,7 @@ export default function AdminProductsPage() {
       {/* ---------- Edit/Create slide-over ---------- */}
       {editing && (
         <div className="a-ui fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-labelledby="product-editor-title">
-          <button type="button" aria-label="Close editor" className="a-fade-enter absolute inset-0 bg-black/30" onClick={closeEditor} />
+          <button type="button" aria-label="Close editor" className="a-fade-enter absolute inset-0 bg-black/30" onClick={requestCloseEditor} />
           <div className="a-sheet-enter relative flex h-full w-full max-w-4xl flex-col bg-[var(--a-surface)] shadow-2xl">
             {/* Header */}
             <div className="flex items-start justify-between gap-4 border-b border-[var(--a-line)] px-5 py-4 sm:px-8">
@@ -2849,20 +3062,13 @@ export default function AdminProductsPage() {
                   {editing.name.trim() || "Untitled product"}
                 </h2>
               </div>
-              <button className="a-icon-btn -mr-2 shrink-0" onClick={closeEditor} aria-label="Close">
+              <button className="a-icon-btn -mr-2 shrink-0" onClick={requestCloseEditor} aria-label="Close">
                 <X className="h-5 w-5" aria-hidden />
               </button>
             </div>
 
             {/* Content */}
             <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8">
-              {error && (
-                <div role="alert" className="mb-6 flex items-start gap-3 rounded-lg border border-red-200 bg-[#fdecea] p-4">
-                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#b42318]" aria-hidden />
-                  <p className="text-sm text-[#7a1a12]">{error}</p>
-                </div>
-              )}
-
               {/* Category toggle — only meaningful for a brand-new draft; locked once published */}
               <div className="mb-2">
                 <div className="a-label">Category</div>
@@ -2935,6 +3141,8 @@ export default function AdminProductsPage() {
                     setEditing={setEditing}
                     showAlert={showAlert}
                     showConfirm={showConfirm}
+                    showToast={showToast}
+                    setError={setError}
                     setSaving={setSaving}
                     setSavingLabel={setSavingLabel}
                     load={load}
@@ -3018,6 +3226,7 @@ export default function AdminProductsPage() {
                         setPriceInputStr(editing.price === 0 ? "" : editing.price.toString());
                       }}
                     />
+                    {stripePriceLags(editing) && <p className="a-help text-[#8a5a06]">{STRIPE_PRICE_NOTE}</p>}
                   </label>
 
                   {/* SKU */}
@@ -3038,7 +3247,7 @@ export default function AdminProductsPage() {
                             prev
                               ? {
                                   ...prev,
-                                  sku: computeNextSku([...items.map((i) => i.sku), ...Object.values(staged).map((d) => d.sku)]),
+                                  sku: computeNextSku([...items.map((i) => i.sku), ...Object.values(staged).map((d) => d.product.sku)]),
                                 }
                               : prev
                           )
@@ -3430,15 +3639,15 @@ export default function AdminProductsPage() {
                                             onClick={async () => {
                                               // Validate required fields
                                               if (!editing.name.trim()) {
-                                                await showAlert("Please enter a product name first", "Missing Information");
+                                                setError("Please enter a product name first");
                                                 return;
                                               }
                                               if (!size.name.trim()) {
-                                                await showAlert("Please enter a size name first", "Missing Information");
+                                                setError("Please enter a size name first");
                                                 return;
                                               }
                                               if (!size.priceCents || size.priceCents <= 0) {
-                                                await showAlert("Please enter a valid price for this size first", "Missing Information");
+                                                setError("Please enter a valid price for this size first");
                                                 return;
                                               }
 
@@ -3474,10 +3683,7 @@ export default function AdminProductsPage() {
                                                 });
 
                                                 setSaving(false);
-                                                await showAlert(
-                                                  `Stripe product created for ${size.name}!\n\nProduct ID: ${data.productId}\nPrice ID: ${data.priceId}`,
-                                                  "Success"
-                                                );
+                                                showToast(`Stripe product created for ${size.name}`);
                                               } catch (err) {
                                                 console.error("[Create Stripe Product for Size] Error:", err);
                                                 setSaving(false);
@@ -3612,7 +3818,7 @@ export default function AdminProductsPage() {
                         <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                         <span>
                           Scents are shared across all products and become variants automatically.{" "}
-                          <Link href="/admin/scents" className="font-medium text-[var(--a-accent-ink)] hover:underline">
+                          <Link href="/admin/scents" target="_blank" className="font-medium text-[var(--a-accent-ink)] hover:underline">
                             Manage scents
                           </Link>
                         </span>
@@ -3642,7 +3848,7 @@ export default function AdminProductsPage() {
                             </svg>
                             <p className="text-sm font-medium text-amber-900 mb-1">No scents available</p>
                             <p className="text-xs text-amber-800">
-                              <a href="/admin/scents" className="underline font-medium">
+                              <a href="/admin/scents" target="_blank" className="underline font-medium">
                                 Add scents
                               </a>{" "}
                               to create product variants
@@ -3713,11 +3919,11 @@ export default function AdminProductsPage() {
                           onClick={async () => {
                             // Validate required fields
                             if (!editing.name.trim()) {
-                              await showAlert("Please enter a product name first", "Missing Information");
+                              setError("Please enter a product name first");
                               return;
                             }
                             if (!editing.price || editing.price <= 0) {
-                              await showAlert("Please enter a valid price first", "Missing Information");
+                              setError("Please enter a valid price first");
                               return;
                             }
 
@@ -3745,10 +3951,7 @@ export default function AdminProductsPage() {
                               setEditing({ ...editing, stripePriceId: data.priceId });
 
                               setSaving(false);
-                              await showAlert(
-                                `Stripe product created successfully!\n\nProduct ID: ${data.productId}\nPrice ID: ${data.priceId}`,
-                                "Success"
-                              );
+                              showToast("Stripe product created");
                             } catch (err) {
                               // eslint-disable-next-line no-console
                               console.error("[Create Stripe Product] Error:", err);
@@ -3822,7 +4025,7 @@ export default function AdminProductsPage() {
                                 }
 
                                 setSaving(false);
-                                await showAlert(`Stock synced to Square successfully!\n\n${data.message}`, "Success");
+                                showToast("Stock synced to Square");
                               } catch (err) {
                                 // eslint-disable-next-line no-console
                                 console.error("[Sync Square Stock] Error:", err);
@@ -3863,10 +4066,7 @@ export default function AdminProductsPage() {
                                 if (!res.ok) throw new Error(data.error || "Failed to sync details");
                                 const r = data.results?.[0];
                                 setSaving(false);
-                                await showAlert(
-                                  `Product details synced to Square!\n\nImages uploaded: ${r?.imagesUploaded ?? 0} / ${r?.totalImages ?? 0}`,
-                                  "Success"
-                                );
+                                showToast("Product details synced to Square");
                               } catch (err) {
                                 setSaving(false);
                                 await showAlert(err instanceof Error ? err.message : "Failed to sync details to Square", "Error");
@@ -3940,12 +4140,9 @@ export default function AdminProductsPage() {
                                   }
 
                                   setSaving(false);
-                                  await showAlert(
-                                    `Variants remapped and stock synced successfully!\n\n${data.message}`,
-                                    "Success"
-                                  );
+                                  showToast("Variants remapped and stock synced");
                                 } else {
-                                  await showAlert("Variants remapped successfully!", "Success");
+                                  showToast("Variants remapped");
                                 }
                               } catch (err) {
                                 // eslint-disable-next-line no-console
@@ -3976,11 +4173,11 @@ export default function AdminProductsPage() {
                             onClick={async () => {
                               // Validate required fields
                               if (!editing.name.trim()) {
-                                await showAlert("Please enter a product name first", "Missing Information");
+                                setError("Please enter a product name first");
                                 return;
                               }
                               if (!editing.price || editing.price <= 0) {
-                                await showAlert("Please enter a valid price first", "Missing Information");
+                                setError("Please enter a valid price first");
                                 return;
                               }
 
@@ -4060,10 +4257,7 @@ export default function AdminProductsPage() {
                                 await load();
 
                                 setSaving(false);
-                                await showAlert(
-                                  `Square catalog item created and saved successfully!\n\nCatalog Item ID: ${data.catalogItemId}\nVariations: ${data.variationCount}\nImages: ${data.imageCount}`,
-                                  "Success"
-                                );
+                                showToast("Square item created");
                               } catch (err) {
                                 // eslint-disable-next-line no-console
                                 console.error("[Create Square Product] Error:", err);
@@ -4083,18 +4277,18 @@ export default function AdminProductsPage() {
                             type="button"
                             className="a-link"
                             onClick={async () => {
-                              const confirmed = confirm(
+                              const confirmed = await showConfirm(
                                 "This will re-create the Square product with the current configuration (including any new sizes). The old Square product will remain in your catalog. Continue?"
                               );
                               if (!confirmed) return;
 
                               // Validate required fields
                               if (!editing.name.trim()) {
-                                await showAlert("Please enter a product name first", "Missing Information");
+                                setError("Please enter a product name first");
                                 return;
                               }
                               if (!editing.price || editing.price <= 0) {
-                                await showAlert("Please enter a valid price first", "Missing Information");
+                                setError("Please enter a valid price first");
                                 return;
                               }
 
@@ -4208,28 +4402,45 @@ export default function AdminProductsPage() {
 
             {/* Footer */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--a-line)] bg-[var(--a-canvas)] px-5 py-3 sm:px-8">
-              <p className="hidden text-xs text-[var(--a-muted)] sm:block">
-                Saved as an unpublished change. Publish it from the product list.
-              </p>
-              <div className="ml-auto flex gap-2">
-                <button className="a-btn" onClick={closeEditor}>
+              {error && (
+                <p role="alert" className="flex min-w-0 items-start gap-2 text-sm text-[#b42318]">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                  {error}
+                </p>
+              )}
+              <div className="ml-auto flex flex-wrap gap-2">
+                <button className="a-btn" onClick={requestCloseEditor}>
                   Cancel
                 </button>
-                <button
-                  className="a-btn a-btn-primary"
-                  onClick={() => {
-                    if (!editing) return;
-                    stageProduct(editing);
-                    setEditing(null);
-                  }}
-                >
-                  <Check className="h-4 w-4" aria-hidden />
+                <button className="a-btn" onClick={saveEditorDraft}>
                   Save draft
+                </button>
+                <button className="a-btn a-btn-primary" onClick={() => void publishEditor()} disabled={saving}>
+                  <Check className="h-4 w-4" aria-hidden />
+                  Save &amp; publish
                 </button>
               </div>
             </div>
           </div>
         </div>
+      )}
+
+      {stockEditing && (
+        <StockDialog
+          name={stockEditing.name}
+          rows={
+            stockEditing.variantConfig
+              ? generateVariantsForDisplay(stockEditing, globalScents).map((v) => ({
+                  id: v.id,
+                  label: [v.scentName, v.sizeName, v.wickName].filter(Boolean).join(" · "),
+                  stock: v.stock,
+                }))
+              : [{ id: "base", label: "In stock", stock: stockEditing.stock }]
+          }
+          busy={saving}
+          onClose={() => setStockEditing(null)}
+          onSave={(stock, publishNow) => saveStock(stockEditing, stock, publishNow)}
+        />
       )}
 
       {/* QR Code Modal */}
@@ -4264,7 +4475,7 @@ export default function AdminProductsPage() {
                       const url = `${origin}/mobile-upload?token=${uploadToken}`;
                       try {
                         await navigator.clipboard.writeText(url);
-                        await showAlert("Upload link copied to clipboard!", "Copied");
+                        showToast("Upload link copied");
                       } catch {
                         await showAlert("Could not copy link. Try selecting and copying it manually.", "Copy failed");
                       }
