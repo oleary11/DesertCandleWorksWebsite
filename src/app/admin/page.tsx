@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import PageHeader from "./_components/PageHeader";
 import { NAV_GROUPS } from "./_components/nav";
+import ShippoWarning from "./_components/ShippoWarning";
 import TodoCards from "./_components/TodoCards";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +17,9 @@ export default function AdminHomePage() {
       <PageHeader title="Dashboard" description="Everything for running Desert Candle Works, in one place." />
 
       <section aria-label="To do" className="mb-10 min-h-[7.5rem]">
+        <Suspense fallback={null}>
+          <ShippoWarning />
+        </Suspense>
         <Suspense fallback={<TodoSkeleton />}>
           <TodoCards />
         </Suspense>

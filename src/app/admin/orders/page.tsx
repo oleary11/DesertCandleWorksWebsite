@@ -132,6 +132,8 @@ function OrdersPage() {
   const [updatingShipping, setUpdatingShipping] = useState<string | null>(null);
   const [checkingDeliveries, setCheckingDeliveries] = useState(false);
   const [refunding, setRefunding] = useState<Order | null>(null);
+  const [notInShippo, setNotInShippo] = useState<Set<string>>(new Set());
+  const [sendingToShippo, setSendingToShippo] = useState<string | null>(null);
 
   // ?view=ship opens the to-ship list; ?order=ID opens that order.
   useEffect(() => {
@@ -186,7 +188,31 @@ function OrdersPage() {
 
   useEffect(() => {
     void loadOrders();
+    // Separate, so a slow Shippo never holds up the list.
+    fetch("/api/admin/shippo-sync")
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`Shippo check: ${res.status}`))))
+      .then((data: { missing: string[] }) => setNotInShippo(new Set(data.missing)))
+      .catch(console.error);
   }, [loadOrders]);
+
+  async function sendToShippo(orderId: string) {
+    setSendingToShippo(orderId);
+    try {
+      const res = await fetch("/api/admin/shippo-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Couldn't send to Shippo");
+      setNotInShippo((prev) => new Set([...prev].filter((id) => id !== orderId)));
+      showToast(data.result === "already-there" ? `${orderId} is already in Shippo` : `${orderId} sent to Shippo`);
+    } catch (err) {
+      await showAlert(err instanceof Error ? err.message : "Couldn't send to Shippo", "Not sent");
+    } finally {
+      setSendingToShippo(null);
+    }
+  }
 
   function toggleOrderExpansion(orderId: string) {
     setExpandedOrderId(expandedOrderId === orderId ? null : orderId);
@@ -522,11 +548,20 @@ function OrdersPage() {
     const shippedAlready = order.shippingStatus === "shipped" || order.shippingStatus === "delivered";
     return (
       <form
+        className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
           if (tracking && !(shippedAlready && unchanged)) void updateShippingStatus(order, "shipped");
         }}
       >
+        {notInShippo.has(order.id) && !shippedAlready && (
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[#f3c5bf] bg-[#fef3f2] px-3 py-2">
+            <p className="flex-1 text-sm font-medium text-[#b42318]">This order isn&apos;t in Shippo.</p>
+            <button type="button" className="a-btn a-btn-sm" disabled={sendingToShippo !== null} onClick={() => void sendToShippo(order.id)}>
+              {sendingToShippo === order.id ? "Sending…" : "Send to Shippo"}
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-end gap-2">
           <label className="block min-w-56 flex-1">
             <span className="a-label">USPS tracking number</span>
@@ -689,6 +724,7 @@ function OrdersPage() {
                       {order.shippingStatus === "delivered" && <Badge tone="green">{order.isLocalPickup ? "Picked up" : "Delivered"}</Badge>}
                       {order.shippingStatus === "shipped" && <Badge tone="blue">Shipped</Badge>}
                       {order.isLocalPickup && <Badge tone="amber">Local pickup</Badge>}
+                      {notInShippo.has(order.id) && <Badge tone="red">Not in Shippo</Badge>}
                     </span>
                     <span className="mt-0.5 block truncate text-sm text-[var(--a-muted)]">
                       {channel.label} · {formatDate(order.createdAt)} · {itemCount} {itemCount === 1 ? "item" : "items"}

@@ -497,47 +497,13 @@ export async function POST(req: NextRequest) {
           selectedShippingType !== "local_pickup"
         ) {
           try {
-            const { createShippoOrder, getProductWeight } = await import("@/lib/shippo");
-            const { listResolvedProducts } = await import("@/lib/resolvedProducts");
-            const products = await listResolvedProducts();
-            const productsBySlug = new Map(products.map(product => [product.slug, product]));
-
-            const shippoOrder = await createShippoOrder({
-              orderNumber: orderId,
-              stripeSessionId: session.id,
-              placedAt: new Date(session.created * 1000).toISOString(),
-              email: customerEmail,
-              phone,
-              toAddress: {
-                name: shippingAddress.name,
-                line1: shippingAddress.line1,
-                line2: shippingAddress.line2,
-                city: shippingAddress.city,
-                state: shippingAddress.state,
-                postalCode: shippingAddress.postalCode,
-                country: shippingAddress.country,
-              },
-              lineItems: orderItems.map(item => {
-                const product = productsBySlug.get(item.productSlug);
-                return {
-                  sku: product?.sku || item.productSlug,
-                  title: item.productName,
-                  variantTitle: item.sizeName || item.variantId,
-                  quantity: item.quantity,
-                  totalPriceCents: item.priceCents,
-                  weightOz: getProductWeight(product, item.sizeName),
-                };
-              }),
-              subtotalCents: productSubtotalCents,
-              totalCents,
-              taxCents,
-              shippingCents,
-              shippingMethod: selectedShippingMethod,
-            });
-            console.log(`[Shippo] Order ${orderId} synced (${shippoOrder.object_id})`);
+            const { sendOrderToShippoWithRetry } = await import("@/lib/shippoSync");
+            const result = await sendOrderToShippoWithRetry(orderId);
+            console.log(`[Shippo] Order ${orderId} ${result}`);
           } catch (shippoError) {
             // Payment and local order creation have already succeeded. Do not
             // make checkout fulfillment fail solely because Shippo is down.
+            // The admin dashboard shows it, with a button to send it again.
             console.error(`[Shippo] Failed to sync order ${orderId}:`, shippoError);
           }
         } else if (selectedShippingType === "local_pickup") {

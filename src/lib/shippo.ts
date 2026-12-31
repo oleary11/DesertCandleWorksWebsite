@@ -100,6 +100,11 @@ type ShippoOrderListResponse = {
   results?: ShippoOrderResponse[];
 };
 
+export type ShippoListedOrder = {
+  order_number?: string | null;
+  to_address?: { name?: string | null; zip?: string | null } | null;
+};
+
 export type ShippoTransaction = {
   object_id: string;
   status?: string;
@@ -376,6 +381,18 @@ export async function createShippoOrder(
       notes: syncReference,
     }),
   });
+}
+
+/** Every Shippo order placed since `since`, whatever its status. */
+export async function listShippoOrdersSince(since: Date): Promise<ShippoListedOrder[]> {
+  const all: ShippoListedOrder[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const query = new URLSearchParams({ results: "100", page: String(page), start_date: since.toISOString() });
+    const { results = [], next } = await shippoRequest<{ results?: ShippoListedOrder[]; next?: string | null }>(`/orders/?${query}`);
+    all.push(...results);
+    if (!next) break;
+  }
+  return all;
 }
 
 export async function getShippoTransaction(
