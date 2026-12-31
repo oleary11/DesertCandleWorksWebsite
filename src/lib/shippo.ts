@@ -164,6 +164,9 @@ async function shippoRequest<T>(
   return responseBody as T;
 }
 
+/** Shippo rejects numbers over 10 digits, and adding decimals gives ones like 43.370000000000005. */
+const weightText = (oz: number) => String(Math.round(oz * 100) / 100);
+
 function getPackagePreset(totalWeightOz: number) {
   if (totalWeightOz < 24) return { length: "6", width: "6", height: "6" };
   if (totalWeightOz < 48) return { length: "8", width: "8", height: "8" };
@@ -269,7 +272,7 @@ export async function getShippingRates(
       parcels: [{
         ...dimensions,
         distance_unit: "in",
-        weight: String(Math.max(totalWeightOz, 1)),
+        weight: weightText(Math.max(totalWeightOz, 1)),
         mass_unit: "oz",
       }],
       async: false,
@@ -357,7 +360,7 @@ export async function createShippoOrder(
         quantity: item.quantity,
         total_price: (item.totalPriceCents / 100).toFixed(2),
         currency: "USD",
-        weight: String(item.weightOz),
+        weight: weightText(item.weightOz),
         weight_unit: "oz",
         manufacture_country: "US",
       })),
@@ -368,7 +371,7 @@ export async function createShippoOrder(
       total_price: (order.totalCents / 100).toFixed(2),
       total_tax: (order.taxCents / 100).toFixed(2),
       currency: "USD",
-      weight: String(totalWeightOz),
+      weight: weightText(totalWeightOz),
       weight_unit: "oz",
       notes: syncReference,
     }),
