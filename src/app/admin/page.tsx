@@ -86,7 +86,7 @@ export default function AdminHomePage() {
 
 function TodoSkeleton() {
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-hidden>
+    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4" aria-hidden>
       {[0, 1, 2, 3].map((i) => (
         <div key={i} className="a-card h-[7.5rem] motion-safe:animate-pulse" />
       ))}

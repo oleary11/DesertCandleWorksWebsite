@@ -107,7 +107,7 @@ export default async function TodoCards() {
 
   return (
     <>
-      <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <ul className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         {todos.map(({ href, label, count, hint, icon: Icon }) => (
           <li key={href}>
             <Link

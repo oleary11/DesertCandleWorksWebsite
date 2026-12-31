@@ -1366,7 +1366,8 @@ function ProductsPage() {
     if (stockFilter === "in-stock") {
       result = result.filter((p) => getTotalStock(p) > 0);
     } else if (stockFilter === "out-of-stock") {
-      result = result.filter((p) => getTotalStock(p) === 0);
+      // Home goods stock lives in the bottle inventory, so 0 here says nothing about them.
+      result = result.filter((p) => p.productType !== "home_goods" && getTotalStock(p) === 0);
     }
 
     // Best seller filter
@@ -2415,8 +2416,12 @@ function ProductsPage() {
   }
 
   function openEditor(p: Product) {
-    editorStart.current = { base: items.find((x) => x.slug === p.slug) ?? null, initial: p };
-    setEditing(p);
+    // Older products keep their only photo in `image`; list it so it shows and isn't replaced by the next upload.
+    const withPhotos = (x: Product): Product => (x.images?.length || !x.image ? x : { ...x, images: [x.image] });
+    const base = items.find((x) => x.slug === p.slug);
+    const product = withPhotos(p);
+    editorStart.current = { base: base ? withPhotos(base) : null, initial: product };
+    setEditing(product);
     setSlugTouched(true);
     setSlugError(null);
     setError(null);
@@ -2646,7 +2651,7 @@ function ProductsPage() {
             <span className="font-semibold">
               {stagedCount} unpublished {stagedCount === 1 ? "change" : "changes"}.
             </span>{" "}
-            They won&apos;t show on the site until you publish.
+            Not on the site until you publish.
           </p>
           <div className="flex gap-2">
             <button className="a-btn a-btn-sm" onClick={() => void discardAll()} disabled={saving}>
@@ -2900,7 +2905,7 @@ function ProductsPage() {
                             <PriceCell price={p.price} name={p.name} onSave={(price) => stageProduct({ ...p, price })} />
                           )}
                           {stripePriceLags(p) && (
-                            <span className="mt-1 block text-xs font-normal text-[#8a5a06]" title={STRIPE_PRICE_NOTE}>
+                            <span className="ml-auto mt-1 block w-24 text-xs font-normal text-[#8a5a06]" title={STRIPE_PRICE_NOTE}>
                               Checkout price won&apos;t change
                             </span>
                           )}
@@ -4409,7 +4414,7 @@ function ProductsPage() {
                 </p>
               )}
               <div className="ml-auto flex flex-wrap gap-2">
-                <button className="a-btn" onClick={requestCloseEditor}>
+                <button className="a-btn hidden sm:inline-flex" onClick={requestCloseEditor}>
                   Cancel
                 </button>
                 <button className="a-btn" onClick={saveEditorDraft}>
