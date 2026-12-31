@@ -1104,8 +1104,6 @@ function HomeGoodsSquareSection(props: {
 }
 
 /* ---------- Component ---------- */
-const STRIPE_PRICE_NOTE =
-  "Checkout charges the Stripe price, which stays the same. To change it, clear the Stripe Price ID in the editor and create a new one.";
 const DRAFTS_KEY = "dcw:product-drafts";
 
 export default function AdminProductsPage() {
@@ -2489,19 +2487,6 @@ function ProductsPage() {
     if (publishNow) void publish({ base, product }, (message) => void showAlert(message, "Couldn't publish"));
   }
 
-  /** Candles without sizes are charged at their Stripe price, which a price edit here doesn't touch. */
-  function stripePriceLags(p: Product) {
-    const live = items.find((x) => x.slug === p.slug);
-    return (
-      !!live &&
-      p.productType !== "home_goods" &&
-      !p.variantConfig?.sizes?.length &&
-      !!p.stripePriceId &&
-      p.stripePriceId === live.stripePriceId &&
-      p.price !== live.price
-    );
-  }
-
   // Links from the dashboard and Ctrl+K: ?edit=slug, ?new=1, ?stock=out
   useEffect(() => {
     if (loading) return;
@@ -2904,11 +2889,6 @@ function ProductsPage() {
                           ) : (
                             <PriceCell price={p.price} name={p.name} onSave={(price) => stageProduct({ ...p, price })} />
                           )}
-                          {stripePriceLags(p) && (
-                            <span className="ml-auto mt-1 block w-24 text-xs font-normal text-[#8a5a06]" title={STRIPE_PRICE_NOTE}>
-                              Checkout price won&apos;t change
-                            </span>
-                          )}
                         </td>
                         <td className="a-num">
                           {p.materialCost ? (
@@ -3231,7 +3211,6 @@ function ProductsPage() {
                         setPriceInputStr(editing.price === 0 ? "" : editing.price.toString());
                       }}
                     />
-                    {stripePriceLags(editing) && <p className="a-help text-[#8a5a06]">{STRIPE_PRICE_NOTE}</p>}
                   </label>
 
                   {/* SKU */}

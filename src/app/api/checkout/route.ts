@@ -5,6 +5,7 @@ import { getUserById } from "@/lib/userStore";
 import { getPromotionById } from "@/lib/promotionsStore";
 import { validatePromotion } from "@/lib/promotionValidator";
 import { findActiveGiftCard, giftCardAmountFor } from "@/lib/giftCards";
+import { candleUnitCents } from "@/lib/checkoutPrice";
 import { getPriceToProduct } from "@/lib/pricemap";
 import { listResolvedProducts } from "@/lib/resolvedProducts";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -188,8 +189,9 @@ export async function POST(req: NextRequest) {
     // fresh, server-side, from the product's own bottleOptions.
     const hasHomeGoodsItems = extendedLineItems.some((i) => i.metadata?.productType === "home_goods");
     const bottleById = hasHomeGoodsItems ? await getBottleInventoryById() : new Map();
-    // index -> trusted unit amount (cents), used later instead of retrieving a Stripe Price
-    const homeGoodsUnitAmounts = new Map<number, number>();
+    // Trusted unit amount (cents) for each line: the price shown on the site, never the
+    // browser's or the Stripe Price's own amount (that one goes stale when a price is edited).
+    const unitAmounts: number[] = [];
 
     for (let i = 0; i < extendedLineItems.length; i++) {
       const item = extendedLineItems[i];
@@ -229,7 +231,7 @@ export async function POST(req: NextRequest) {
 
         // Trusted price computed server-side from the product's own bottleOptions —
         // never from the client-submitted `item.price` placeholder.
-        homeGoodsUnitAmounts.set(i, opt.priceCents ?? Math.round(product.price * 100));
+        unitAmounts[i] = opt.priceCents ?? Math.round(product.price * 100);
         continue;
       }
 
@@ -299,6 +301,16 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
+
+      const unitCents = candleUnitCents(product, item.price, variantId);
+      if (unitCents === null) {
+        console.error(`[Checkout] ${product.slug} has no usable price`);
+        return NextResponse.json(
+          { error: `${product.name} can't be bought right now. Please contact us.` },
+          { status: 400 }
+        );
+      }
+      unitAmounts[i] = unitCents;
     }
 
     const origin =
@@ -340,32 +352,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Fetch all price details from Stripe in parallel (needed to calculate order total)
-    const priceIds = extendedLineItems.map((item) => item.price);
-    const priceDetailsArray = await Promise.all(
-      priceIds.map(async (priceId, index) => {
-        // Home Goods: no Stripe Price object exists for this item — use the
-        // trusted, server-computed amount from the validation loop above.
-        if (homeGoodsUnitAmounts.has(index)) {
-          return { unit_amount: homeGoodsUnitAmounts.get(index)!, currency: "usd" } as Stripe.Price;
-        }
-        try {
-          return await stripe.prices.retrieve(priceId);
-        } catch (error) {
-          const productName =
-            extendedLineItems[index].metadata?.productName ||
-            "Unknown Product";
-          console.error(
-            `[Checkout] Failed to retrieve price ${priceId} for product "${productName}":`,
-            error
-          );
-          throw new Error(
-            `Invalid Stripe Price ID for "${productName}". Please update this product in the admin panel with a valid Stripe Price ID.`
-          );
-        }
-      })
-    );
-
     // Build session metadata to track what was purchased (for webhook)
     const sessionMetadata: Record<string, string> = {};
     if (pointsToRedeem && userId) {
@@ -385,10 +371,10 @@ export async function POST(req: NextRequest) {
 
     for (let index = 0; index < extendedLineItems.length; index++) {
       const item = extendedLineItems[index];
-      const priceDetails = priceDetailsArray[index];
+      const unitAmount = unitAmounts[index];
 
-      if (!priceDetails.unit_amount) {
-        throw new Error(`Price ${item.price} has no unit_amount`);
+      if (!unitAmount) {
+        throw new Error(`No price for cart line ${index} (${item.price})`);
       }
 
       // Store price ID, variant info, and product name in session metadata for webhook
@@ -439,8 +425,8 @@ export async function POST(req: NextRequest) {
       // Use price_data to show variant details on checkout page
       lineItems.push({
         price_data: {
-          currency: priceDetails.currency,
-          unit_amount: priceDetails.unit_amount,
+          currency: "usd",
+          unit_amount: unitAmount,
           product_data: {
             name: productName,
             description: description || undefined,
@@ -480,13 +466,12 @@ export async function POST(req: NextRequest) {
 
       // Build cart items from line items for validation
       const cartItems = extendedLineItems.map((item, index) => {
-        const priceDetails = priceDetailsArray[index];
         const productSlug = item.metadata?.variantId?.split("-")[0] || "unknown";
 
         return {
           productSlug,
           quantity: item.quantity,
-          priceCents: priceDetails.unit_amount || 0,
+          priceCents: unitAmounts[index],
         };
       });
 
